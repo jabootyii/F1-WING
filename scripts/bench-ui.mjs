@@ -1,0 +1,125 @@
+// npm run bench: UI timings from a real browser. Run it alone; other load changes the numbers.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import { launch, openApp, settle, withServer } from './lib.mjs';
+
+const stat = (a) => { const s = [...a].sort((x, y) => x - y); const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))]; return { n: s.length, median: +q(0.5).toFixed(1), p95: +q(0.95).toFixed(1) }; };
+const out = {};
+await withServer(async () => {
+  const browser = await launch();
+  const t0 = Date.now();
+  const lap = (l) => console.error(`${((Date.now() - t0) / 1000).toFixed(0)} s ${l}`);
+  const page = await openApp(browser, { width: 1440, height: 900, samples: 8 });
+  out.startToSettledMs = Date.now() - t0;
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const metric = async (name) => (await cdp.send('Performance.getMetrics')).metrics.find((m) => m.name === name).value;
+  const heap = async () => { await cdp.send('HeapProfiler.collectGarbage'); return +((await metric('JSHeapUsedSize')) / 1e6).toFixed(1); };
+
+  out.device = await page.evaluate(() => ({ renderer: window.__strata.vp.stats.renderer, software: window.__strata.vp.stats.software, triangles: window.__strata.vp.stats.triangles }));
+
+  const orbit = await page.evaluate(() => new Promise((done) => {
+    const v = window.__strata.vp;
+    const gaps = [];
+    let last = 0;
+    let frames = v.stats.frames;
+    const t0 = performance.now();
+    v.moveTo({ ...v.rig.state, yaw: v.rig.state.yaw + 60 }, 5000);
+    const tick = (now) => {
+      if (v.stats.frames !== frames) { if (last) gaps.push(now - last); last = now; frames = v.stats.frames; }
+      if (performance.now() - t0 < 5000) requestAnimationFrame(tick); else done(gaps);
+    };
+    requestAnimationFrame(tick);
+  }));
+  out.orbitFrameMs = stat(orbit);
+  lap('orbit');
+  await page.keyboard.press('4'); await page.waitForTimeout(200); await settle(page);
+
+  // A real pointer drag on the centre-dip handle.
+  await page.evaluate(() => window.__strata.set({ selectedId: 'main', inspectorOpen: true })); await page.waitForTimeout(450); await settle(page);
+  const b = await page.locator('[data-handle=dip]').boundingBox();
+  await page.evaluate(() => {
+    const v = window.__strata.vp;
+    const rec = (window.__rec = { gaps: [], rebuild: [], on: true });
+    const set = v.setGeometry.bind(v);
+    v.setGeometry = (e, q) => { set(e, q); if (q === 'drag') rec.rebuild.push(v.stats.geometryMs); };
+    let last = 0;
+    let frames = v.stats.frames;
+    const tick = (now) => { if (v.stats.frames !== frames) { if (last) rec.gaps.push(now - last); last = now; frames = v.stats.frames; } if (rec.on) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  });
+  const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let i = 0; i < 14; i++) { await page.mouse.move(x, y + 12 + 12 * Math.sin(i / 3)); await page.waitForTimeout(16); }
+  const rec = await page.evaluate(() => { window.__rec.on = false; return { gaps: window.__rec.gaps, rebuild: window.__rec.rebuild }; });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  out.dragFrameMs = stat(rec.gaps);
+  out.dragRebuildMs = stat(rec.rebuild);
+
+  lap('drag');
+  out.renderRebuildMs = stat(await page.evaluate(() => {
+    const a = window.__strata;
+    const doc = a.get().doc;
+    const t = [];
+    for (let i = 0; i < 6; i++) {
+      const d = structuredClone(doc);
+      d.assembly.spine.stations[1].dz = -i / 10;
+      const t0 = performance.now();
+      a.vp.setGeometry(a.evaluatedOf(d), 'render');
+      t.push(performance.now() - t0);
+    }
+    a.vp.setGeometry(a.evaluatedOf(doc), 'render');
+    return t;
+  }));
+
+  lap('rebuild');
+  await page.evaluate(() => window.__strata.set({ selectedId: null, playing: false }));
+  await page.getByRole('button', { name: 'Solve section' }).click(); await page.waitForTimeout(200); await settle(page);
+  const solver = { solve: [], field: [], lines: [], total: [] };
+  for (let i = 0; i < 6; i++) {
+    const r = await page.evaluate(async (k) => {
+      const a = window.__strata;
+      const doc = structuredClone(a.get().doc);
+      for (const s of doc.assembly.parts.find((p) => p.id === 'flap-2').stations) s.v.incidence = 13 + (k + 1) * 0.31;
+      const t0 = performance.now();
+      a.commit(doc);
+      await new Promise((done) => { const w = () => { const s = a.get().section; if (s.status === 'ready' && s.field && s.lines) done(); else setTimeout(w, 2); }; setTimeout(w, 0); });
+      return { total: performance.now() - t0, ...a.client.stats };
+    }, i);
+    solver.solve.push(r.lastSolveMs); solver.field.push(r.lastFieldMs); solver.lines.push(r.lastLinesMs); solver.total.push(r.total);
+  }
+  out.solver = { panels: 576, solveMs: stat(solver.solve), linesMs: stat(solver.lines), fieldMs: stat(solver.field), editToFlowMs: stat(solver.total) };
+  await page.getByRole('radio', { name: 'Design', exact: true }).click(); await page.waitForTimeout(200); await settle(page);
+
+  lap('solver');
+  const edits = (n) => page.evaluate(async (count) => {
+    const a = window.__strata;
+    for (let i = 0; i < count; i++) {
+      const d = structuredClone(a.get().doc);
+      d.assembly.spine.stations[1].dz = -((i % 40) + 1) / 4;
+      a.set({ draft: d });
+      await new Promise(requestAnimationFrame);
+    }
+    a.set({ draft: null });
+  }, n);
+  await edits(8); await page.waitForTimeout(300); await settle(page);
+  const before = { heapMB: await heap(), ...(await page.evaluate(() => ({ geometries: window.__strata.vp.stats.geometries, textures: window.__strata.vp.stats.textures }))) };
+  await edits(40); await page.waitForTimeout(300); await settle(page);
+  const after = { heapMB: await heap(), ...(await page.evaluate(() => ({ geometries: window.__strata.vp.stats.geometries, textures: window.__strata.vp.stats.textures }))) };
+  out.memoryOver40Edits = { before, after };
+
+  lap('memory');
+  const f0 = await page.evaluate(() => window.__strata.vp.stats.frames);
+  const c0 = await metric('TaskDuration');
+  await page.waitForTimeout(4000);
+  out.idle = { seconds: 4, frames: (await page.evaluate(() => window.__strata.vp.stats.frames)) - f0, mainThreadPercent: +(((await metric('TaskDuration')) - c0) / 4 * 100).toFixed(2) };
+  if (page.problems.length) out.errors = page.problems;
+  await browser.close();
+});
+out.machine = { cpu: os.cpus()[0].model, cores: os.cpus().length, memoryGB: Math.round(os.totalmem() / 2 ** 30), node: process.version };
+out.viewport = '1440×900 at 1×';
+mkdirSync('docs/evidence', { recursive: true });
+writeFileSync('docs/evidence/bench.json', `${JSON.stringify(out, null, 2)}\n`);
+console.log(JSON.stringify(out, null, 2));
