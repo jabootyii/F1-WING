@@ -3,7 +3,7 @@ import { poseAngle } from '../geometry/motion';
 import { StaleResponse } from '../solver/client';
 import { composeResult, planSection } from '../solver/section';
 import type { FieldWindow } from '../solver/field';
-import { client, rakeSeeds, remember, windowOf } from './effects';
+import { client, explain, rakeSeeds, remember, windowOf } from './effects';
 import { evaluatedOf, get, set, type CompareCase, type CompareState, type CompareTab } from './store';
 import { learn, setMode } from './actions';
 
@@ -44,7 +44,7 @@ async function solve(cases: [CompareCase, CompareCase]): Promise<void> {
         const result = composeResult(solved, plan.request, c.doc, ev);
         remember(c.doc, result);
         patch(c.key, { result });
-      } catch (e) { if (e instanceof StaleResponse) return; if (!live()) return; patch(c.key, { problem: e instanceof Error ? e.message : String(e) }); }
+      } catch (e) { if (e instanceof StaleResponse) return; if (!live()) return; patch(c.key, { problem: explain(e, c.doc) }); }
     }
     const seeds = rakeSeeds(rake);
     for (const c of cases) { const key = keys[c.key]; if (!key || c.speedKmh === 0) continue; const lines = await client.lines(key, box, seeds, 'compare'); if (!live()) return; patch(c.key, { lines }); }

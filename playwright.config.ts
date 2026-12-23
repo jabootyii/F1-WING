@@ -6,7 +6,7 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   fullyParallel: true,
   // Software rasterisation uses several threads per page, so keep the page count low.
-  workers: 3,
+  workers: 4,
   reporter: [['list']],
   use: {
     baseURL: 'http://localhost:4173',

@@ -83,20 +83,20 @@ export function CompareStage({ right }: { right: number }) {
 
   const names = [{ ref: 'current', name: `${doc.name}, now` }, ...versions.map((v) => ({ ref: `version:${v.id}`, name: v.kind === 'auto' ? `Recovery point ${new Date(v.savedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : v.name })), ...projects.filter((p) => p.id !== project?.id && p.doc?.assembly.elementOrder.length).map((p) => ({ ref: `project:${p.id}`, name: p.name }))];
 
+  const pick = (i: 0 | 1) => (
+    <select className="revision-pick" aria-label={i === 0 ? 'Left revision' : 'Right revision'} value={compare.refs[i]} onPointerDown={(e) => e.stopPropagation()}
+      onChange={(e) => compareRevisions({ refs: i === 0 ? [e.target.value, compare.refs[1]] : [compare.refs[0], e.target.value] })}>
+      {names.map((n) => <option key={n.ref} value={n.ref}>{n.name}</option>)}
+    </select>
+  );
+
   return (
     <div className="compare-stage" style={{ right }} ref={root} data-testid="compare" data-status={compare.status}>
       <div className="compare-bar" style={{ height: HEAD }}>
         <Segmented<CompareTab> compact label="Compare" value={tab} onChange={showCompare}
           options={[{ value: 'modes', label: 'Corner and Straight' }, { value: 'revisions', label: 'Revisions' }, { value: 'pins', label: 'Pinned A and B' }]} />
         {tab === 'revisions' && (
-          <div className="revision-pick">
-            {([0, 1] as const).map((i) => (
-              <select key={i} aria-label={i === 0 ? 'Left revision' : 'Right revision'} value={compare.refs[i]} onChange={(e) => compareRevisions({ refs: i === 0 ? [e.target.value, compare.refs[1]] : [compare.refs[0], e.target.value] })}>
-                {names.map((n) => <option key={n.ref} value={n.ref}>{n.name}</option>)}
-              </select>
-            ))}
-            <Segmented<PoseName> compact label="Position for both" value={compare.refPose} onChange={(refPose) => compareRevisions({ refPose, refs: compare.refs })} options={[{ value: 'corner', label: 'Corner' }, { value: 'straight', label: 'Straight' }]} />
-          </div>
+          <Segmented<PoseName> compact label="Position for both" value={compare.refPose} onChange={(refPose) => compareRevisions({ refPose, refs: compare.refs })} options={[{ value: 'corner', label: 'Corner' }, { value: 'straight', label: 'Straight' }]} />
         )}
         <span className="grow" />
         <Segmented compact label="Field" value={quantity} onChange={(q) => set({ compare: { ...get().compare, quantity: q } })} options={[{ value: 'speed', label: 'Speed' }, { value: 'cp', label: 'Pressure' }]} />
@@ -105,12 +105,12 @@ export function CompareStage({ right }: { right: number }) {
       {usable && cases && shown ? (
         <>
           <div className="pane-row" style={{ height: ph }}>
-            {cases.map((c, i) => <FlowPane key={c.key} c={c} other={cases[1 - i]} quantity={quantity} view={shown} width={pw} height={ph} clock={clock} probe={probe} onProbe={setProbe} onView={setView} />)}
+            {cases.map((c, i) => <FlowPane key={c.key} c={c} other={cases[1 - i]} quantity={quantity} view={shown} width={pw} height={ph} clock={clock} probe={probe} onProbe={setProbe} onView={setView} title={tab === 'revisions' ? pick(i as 0 | 1) : undefined} />)}
             <Legend quantity={quantity} cases={cases} />
           </div>
           <ElementPlots cases={cases} width={width} />
         </>
-      ) : <div className="stage-message full"><div><p>{EMPTY[tab]}</p><button type="button" className="button" onClick={() => setMode(tab === 'pins' ? 'section' : 'design')}>{tab === 'pins' ? 'Go to Section' : 'Back to Design'}</button></div></div>}
+      ) : <div className="stage-message full"><div><p>{EMPTY[tab]}</p>{tab === 'revisions' && <div className="revision-pair">{pick(0)}{pick(1)}</div>}<button type="button" className="button" onClick={() => setMode(tab === 'pins' ? 'section' : 'design')}>{tab === 'pins' ? 'Go to Section' : 'Back to Design'}</button></div></div>}
     </div>
   );
 }
@@ -244,7 +244,7 @@ export function ComparePanel() {
           : <div className="rows"><Row label="Station">Y {A.stationY} mm</Row><Row label="Speed">{A.speedKmh} km/h</Row><Row label="Air density">{A.rho} kg/m³</Row><Row label="Panels">{A.panels} per contour</Row></div>}
         {A.result && B.result && <div className="rows"><Row label="Numerical spread" title={`Change between ${A.panels / 2} and ${A.panels} panels per contour`}>±{(A.result.spread * 100).toFixed(2)}%, ±{(B.result.spread * 100).toFixed(2)}%</Row></div>}
       </div>
-      {A.doc !== B.doc && (
+      {tab !== 'modes' && (
         <div className="group">
           <h3>Shape changes</h3>
           {shape.length ? <div className="rows">{shape.map((d) => <Row key={d.label} label={d.label}>{minus(d.a)} → {minus(d.b)}</Row>)}</div> : <p className="note">The two shapes are identical.</p>}

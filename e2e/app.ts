@@ -18,18 +18,45 @@ export { expect };
 
 export async function open(page: Page): Promise<void> {
   await page.goto('/?instrument&samples=2');
-  await page.waitForFunction(() => window.__strata && window.__strata.get().saveStatus === 'saved' && window.__strata.vp.stats.settled);
+  await page.waitForFunction(() => window.__strata && window.__strata.get().saveStatus === 'saved' && window.__strata.vp?.stats.settled);
 }
 /** Rendering has finished and no camera, cut or pose animation is running. */
 export const still = (page: Page) => page.waitForFunction(() => {
   const v = window.__strata.vp;
   return v.stats.settled && !v.moving_ && v.cutTween === null;
 });
+/** The result on screen belongs to the design, station and position on screen. */
+export const loaded = (page: Page) => page.waitForFunction(() => {
+  const a = window.__strata; const s = a.get(); const m = s.section.result?.manifest;
+  return s.section.status === 'ready' && s.scrub === null && m.pose === s.pose && m.stationY === s.stationY && m.panelsPerContour === s.panels && m.designHash === a.evaluatedOf(s.doc).designHash;
+}, null, { timeout: 30_000 });
 export const solved = async (page: Page) => {
-  await expect(page.getByTestId('solve-state')).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
+  await loaded(page);
   await page.waitForFunction(() => { const s = window.__strata.get().section; return s.field && s.lines; });
 };
-export const section = async (page: Page) => { await page.getByRole('radio', { name: 'Section' }).click(); await solved(page); await still(page); };
+export const section = async (page: Page) => { await page.getByRole('radio', { name: 'Section', exact: true }).click(); await solved(page); await still(page); };
+export const inspect = async (page: Page) => { const b = page.getByRole('button', { name: 'Open inspector' }); if (await b.count()) await b.click(); };
+export const number = async (page: Page, id: string) => Number((await page.getByTestId(id).textContent())!.replace('−', '-').replace(/[^\d.+-]/g, ''));
+/** Hash of the stored design, and of every surface it evaluates to. */
+export const identity = (page: Page): Promise<[string, string]> => page.evaluate(() => { const a = window.__strata; const e = a.evaluatedOf(a.get().doc); return [e.designHash, e.shapeHash()]; });
+export const saved = (page: Page) => expect(page.getByTestId('save-state')).toHaveAttribute('data-state', 'saved');
+export const start = async (page: Page, template: string) => {
+  await page.getByRole('button', { name: 'New wing', exact: true }).first().click();
+  await page.locator(`[data-template=${template}]`).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await saved(page);
+};
+export const addPart = async (page: Page, name: string) => {
+  await page.getByRole('button', { name: 'Add a part' }).click();
+  await page.getByRole('menuitem', { name: new RegExp(`^${name}`) }).click();
+};
+/** Press, move in steps and release, as a hand would. */
+export const drag = async (page: Page, from: readonly [number, number], by: readonly [number, number], steps = 6) => {
+  await page.mouse.move(from[0], from[1]);
+  await page.mouse.down();
+  await page.mouse.move(from[0] + by[0], from[1] + by[1], { steps });
+  await page.mouse.up();
+};
 export const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
 export const type = async (page: Page, name: string, value: string | number) => { const f = field(page, name); await f.fill(String(value)); await f.press('Enter'); };
 export const downforce = async (page: Page) => Number((await page.getByTestId('section-downforce').textContent())!.replace('−', '-'));

@@ -1,4 +1,4 @@
-import { centreOf, clickSurface, expect, field, open, still, test, type } from './app';
+import { centreOf, clickSurface, expect, field, inspect, open, saved, still, test, type } from './app';
 
 test.describe('Design', () => {
   test('opens on the wing, unobstructed and filling 75–82% of the clear width', async ({ app }) => {
@@ -128,22 +128,26 @@ test.describe('Design', () => {
     await type(app, 'Centre dip', 5);
     await clickSurface(app, 'flap-2', 250);
     await type(app, 'Incidence', 16.5);
-    await app.keyboard.press('Control+s');
-    await expect(app.locator('.save')).toHaveText('Saved');
+    await saved(app);
     const id = () => app.evaluate(() => { const a = window.__strata; const e = a.evaluatedOf(a.get().doc); return [e.designHash, e.shapeHash()]; });
     const before = await id();
+    await app.keyboard.press('Control+s');
+    await expect(app.locator('.notice')).toContainText('Version saved');
+    await clickSurface(app, 'flap-2', 250);
+    await type(app, 'Incidence', 9);
+    await saved(app);
+    const later = await id();
     await open(app);
-    expect(await id()).toEqual(before);
-    await app.getByRole('button', { name: 'RW-01 / Baseline', exact: true }).click();
-    await expect(app.locator('.menu li')).toHaveCount(1);
-    await app.locator('.menu li button').first().click();
-    expect(await id()).toEqual(before);
+    expect(await id()).toEqual(later);
+    await app.getByRole('button', { name: 'My designs' }).click();
+    await expect(app.locator('.designs .versions').first().locator('li')).toHaveCount(1);
+    await app.locator('.versions .version-open').first().click();
+    await expect.poll(id).toEqual(before);
   });
 
   test('Corner and Straight run on a clock of at most 400 ms and return exactly', async ({ app }) => {
-    await app.getByRole('button', { name: 'Open inspector' }).click();
-    await still(app);
-    await expect(app.locator('.row', { hasText: 'Slot 1' })).toContainText('10.00 mm');
+    await clickSurface(app, 'flap-2', 250);
+    await expect(app.getByTestId('readout-gap')).toHaveText('10.0 mm');
     const travel = await app.evaluate(() => new Promise<number>((done) => {
       const { vp, set, get } = window.__strata;
       const t0 = performance.now();
@@ -156,12 +160,13 @@ test.describe('Design', () => {
     expect(await app.evaluate(() => window.__strata.get().doc.assembly.motion.durationMs)).toBeLessThanOrEqual(400);
     // Wall time adds up to two slow software frames to the 350 ms clock.
     expect(travel).toBeLessThan(650);
-    await expect(app.locator('.row', { hasText: 'Slot 1' })).toContainText('34.15 mm');
-    await expect(app.locator('.row', { hasText: 'Slot 2' })).toContainText('10.00 mm');
-    await app.getByRole('radio', { name: 'Corner' }).click();
+    await expect(app.getByTestId('readout-gap')).toHaveText('34.2 mm');
+    // The slot between the two moving flaps is the same in both positions.
+    await expect(field(app, 'Gap')).toHaveValue('10.00');
+    await app.getByRole('radio', { name: 'Corner', exact: true }).click();
     await still(app);
     expect(await app.evaluate(() => [window.__strata.vp.poseAngle, ...window.__strata.vp.moving.matrix.elements])).toEqual([0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-    await expect(app.locator('.row', { hasText: 'Slot 1' })).toContainText('10.00 mm');
+    await expect(app.getByTestId('readout-gap')).toHaveText('10.0 mm');
   });
 
   test('orbit, fit, views and isolate', async ({ app }) => {
@@ -187,26 +192,28 @@ test.describe('Design', () => {
     expect(new Set(await visible()).size).toBeGreaterThan(5);
   });
 
-  test('rejects a broken file and keeps the current design', async ({ app }) => {
-    await app.getByRole('button', { name: 'RW-01 / Baseline', exact: true }).click();
+  test('rejects a broken file and keeps the current design; a good file arrives as a new design', async ({ app }) => {
     const hash = () => app.evaluate(() => window.__strata.evaluatedOf(window.__strata.get().doc).designHash);
     const before = await hash();
-    await app.locator('input[type=file]').setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"schema":"strata.design.v1","assembly":{}}') });
+    await app.getByRole('button', { name: 'My designs' }).click();
+    await app.getByTestId('import-file').setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"schema":"strata.design.v1","assembly":{}}') });
     await expect(app.locator('.notice')).toContainText('Not opened');
     expect(await hash()).toBe(before);
-    await app.getByRole('button', { name: 'RW-01 / Baseline', exact: true }).click();
     const download = app.waitForEvent('download');
-    await app.getByRole('button', { name: 'Export JSON' }).click();
+    await app.locator('.project-row').getByRole('button', { name: 'Export' }).click();
     const file = await (await download).path();
-    await app.locator('input[type=file]').setInputFiles(file);
-    await expect(app.locator('.notice')).toContainText('Opened');
+    await app.getByTestId('import-file').setInputFiles(file);
+    await saved(app);
     expect(await hash()).toBe(before);
+    await app.getByRole('button', { name: 'My designs' }).click();
+    await expect(app.locator('.project-row')).toHaveCount(2);
   });
 
   test('Guide reports an envelope breach without blocking the edit', async ({ app }) => {
+    await inspect(app);
     await app.getByRole('button', { name: '2026 Guide' }).click();
-    await expect(app.locator('.check.pass')).toHaveCount(2);
-    await expect(app.locator('.check.unchecked')).toHaveCount(3);
+    await expect(app.locator('.check.pass')).toHaveCount(4);
+    await expect(app.locator('.check.unchecked')).toHaveCount(2);
     await type(app, 'Centre dip', 30);
     await expect(app.locator('.check.violation').first()).toContainText('outside the underside');
     await expect(field(app, 'Centre dip')).toHaveValue('30.0');
@@ -221,11 +228,11 @@ test.describe('Design', () => {
         overflow: [document.documentElement.scrollWidth - innerWidth, document.documentElement.scrollHeight - innerHeight],
         clipped: [...document.querySelectorAll('.rail button, .inspector h2, .inspector .field, .strip span')].filter((e) => {
           const b = e.getBoundingClientRect();
-          return b.width > 0 && (b.left < -0.5 || b.right > innerWidth + 0.5 || e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline');
+          return b.width > 0 && (b.left < -0.5 || b.right > innerWidth + 0.5 || e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline' && !e.matches('.project-name'));
         }).map((e) => e.textContent),
       }));
       expect(r).toEqual({ overflow: [0, 0], clipped: [] });
-      await expect(app.getByRole('button', { name: 'Solve section' })).toBeInViewport({ ratio: 1 });
+      await expect(app.getByRole('button', { name: 'Compare modes' }).first()).toBeInViewport({ ratio: 1 });
       for (const handle of await app.locator('[data-handle]').all()) expect((await handle.boundingBox())!.x).toBeLessThan(w - 264);
     });
 });

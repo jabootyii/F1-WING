@@ -49,6 +49,8 @@ export function SectionEditor({ left, right }: { left: number; right: number }) 
   const [w, setW] = useState(800);
   const [active, setActive] = useState<string | null>(null);
   const [stroke, setStroke] = useState<[number, number][] | null>(null);
+  /** The stroke as it grows. State alone would lose points that arrive between two renders. */
+  const trail = useRef<[number, number][] | null>(null);
   const drag = useRef<{ p: Point; at: [number, number]; last: [number, number]; base: DesignDocument } | null>(null);
   useEffect(() => {
     const el = root.current as HTMLDivElement;
@@ -141,7 +143,8 @@ export function SectionEditor({ left, right }: { left: number; right: number }) 
   };
 
   const finishSketch = () => {
-    const pts = stroke;
+    const pts = trail.current;
+    trail.current = null;
     setStroke(null);
     if (!pts || pts.length < 4 || !cubic) return;
     // The stroke belongs to the surface it lies nearer to.
@@ -172,10 +175,10 @@ export function SectionEditor({ left, right }: { left: number; right: number }) 
         <button type="button" className="icon-button" aria-label="Close the section editor" onClick={() => setTool('shape')}><Icon name="close" /></button>
       </header>
       <svg width={w} height={h} className={s.sketch && cubic ? 'sketching' : ''}
-        onPointerDown={(e) => { if (!s.sketch || !cubic || e.button !== 0) return; e.currentTarget.setPointerCapture(e.pointerId); setStroke([back(...local(e))]); }}
-        onPointerMove={(e) => { if (drag.current) move(e); else if (stroke) setStroke([...stroke, back(...local(e))]); }}
-        onPointerUp={(e) => { if (drag.current) up(e); else if (stroke) finishSketch(); }}
-        onPointerCancel={(e) => { if (drag.current) up(e); setStroke(null); }}>
+        onPointerDown={(e) => { if (!s.sketch || !cubic || e.button !== 0) return; e.currentTarget.setPointerCapture(e.pointerId); trail.current = [back(...local(e))]; setStroke(trail.current); }}
+        onPointerMove={(e) => { if (drag.current) move(e); else if (trail.current) { trail.current = [...trail.current, back(...local(e))]; setStroke(trail.current); } }}
+        onPointerUp={(e) => { if (drag.current) up(e); else if (trail.current) finishSketch(); }}
+        onPointerCancel={(e) => { if (drag.current) up(e); trail.current = null; setStroke(null); }}>
         <line className="chord-line" x1={at(0, 0)[0]} y1={at(0, 0)[1]} x2={at(1, 0)[0]} y2={at(1, 0)[1]} />
         {[0, 0.25, 0.5, 0.75, 1].map((u) => { const q = at(u, 0); return <g key={u}><line className="chord-line" x1={q[0]} x2={q[0]} y1={q[1] - 3} y2={q[1] + 3} />{(u === 0 || u === 1) && <text className="tick" x={q[0] + (u ? 12 : -12)} y={q[1] + 4} textAnchor={u ? 'start' : 'end'}>{u ? `${fmt(p.chord, 0)}` : '0'}</text>}</g>; })}
         {beside.map((g) => <path key={g.id} className="beside" d={g.d} />)}

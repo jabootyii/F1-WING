@@ -4,7 +4,7 @@ import type { FieldWindow } from '../solver/field';
 import { db } from '../persistence/db';
 import { openLast, listProjects } from '../persistence/projects';
 import { profileBox } from '../model/construct';
-import type { DesignDocument } from '../model/document';
+import { findPart, type DesignDocument } from '../model/document';
 import { installedSeedDocument } from '../model/seed';
 import { SOLVER } from '../solver/protocol';
 import { EMPTY_SECTION, evaluatedOf, get, set, useStore, type Pin, type State } from './store';
@@ -62,6 +62,16 @@ export function remember(doc: DesignDocument, r: SectionResult): void {
   m.set(tag(r.manifest.stationY, r.manifest.pose, r.manifest.panelsPerContour), r);
 }
 
+/** Solver reasons name parts by id. The person sees the names they gave them, and what to do. */
+export function explain(e: unknown, doc: DesignDocument): string {
+  let text = e instanceof Error ? e.message : String(e);
+  if (!(e instanceof SolveFailure)) return text;
+  for (const id of [...doc.assembly.elementOrder].sort((a, b) => b.length - a.length)) text = text.replace(new RegExp(`(^|[^\\w-])${id}(?![\\w-])`, 'g'), (_m, before: string) => before + (findPart(doc, id)?.name ?? id));
+  if (e.code === 'intersection') text = `${text} at this cut, so there is no flow between them to solve. Move one away or undo.`;
+  if (e.code === 'self-intersection') text = `${text}. Increase its thickness or undo.`;
+  return text;
+}
+
 export const rakeSeeds = (rake: State['rake']): [number, number][] =>
   Array.from({ length: rake.count }, (_, i) => [rake.x, rake.z + rake.height * (i / Math.max(1, rake.count - 1) - 0.5)]);
 
@@ -104,7 +114,7 @@ const solveNow = pump(async () => {
   } catch (e) {
     if (e instanceof StaleResponse) return;
     if (!current()) return;
-    const message = e instanceof Error ? e.message : String(e);
+    const message = explain(e, doc);
     set({ section: { ...EMPTY_SECTION, status: e instanceof SolveFailure && e.code !== 'internal' ? 'rejected' : 'error', message } });
   }
 });

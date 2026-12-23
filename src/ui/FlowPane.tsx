@@ -108,6 +108,8 @@ export function FlowPane(props: {
   c: CompareCase; other: CompareCase; quantity: 'speed' | 'cp'; view: PaneView; width: number; height: number;
   clock: { t: number; listeners: Set<() => void> }; probe: Probe | null; onProbe: (p: Probe | null) => void;
   onView: (v: PaneView) => void;
+  /** Replaces the name of this side, for example with a menu. */
+  title?: React.ReactNode;
 }) {
   const { c, other, quantity, view, width, height, clock, probe, onProbe, onView } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -218,7 +220,7 @@ export function FlowPane(props: {
         {mark && <g className="crosshair"><path d={`M${mark[0] - 9} ${mark[1]}h18M${mark[0]} ${mark[1] - 9}v18`} /></g>}
       </svg>
       <header>
-        <h2><i className={`k-${c.key}`} />{c.label}</h2>
+        <h2><i className={`k-${c.key}`} />{props.title ?? c.label}</h2>
         <span>{c.detail}</span>
       </header>
       {loads && !c.problem && <p className="pane-load"><b className="num" data-testid={`load-${c.key}`}>{fmt(loads.downforce, 1)}</b> N/m section downforce</p>}

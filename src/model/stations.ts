@@ -79,32 +79,43 @@ export function moveStation(doc: DesignDocument, y: number, to: number): { doc: 
   };
 }
 
-/** Monotone cubic slope: zero at an extremum, never steep enough to overshoot. */
-function restSlope(a: Knot, b: Knot, c: Knot): number {
+/**
+ * Slope that makes curvature continuous at the middle knot with its neighbours as they are. On a rising or
+ * falling run it is limited so that the curve cannot overshoot. At a peak or a dip it falls back to zero.
+ */
+function smoothSlope(a: Knot, b: Knot, c: Knot): number {
   const h0 = b.y - a.y;
   const h1 = c.y - b.y;
   const d0 = (b.v - a.v) / h0;
   const d1 = (c.v - b.v) / h1;
   if (d0 * d1 <= 0) return 0;
-  const w0 = 2 * h1 + h0;
-  const w1 = h1 + 2 * h0;
-  return (w0 + w1) / (w0 / d0 + w1 / d1);
+  const m = ((3 * d1 - c.m) / h1 + (3 * d0 - a.m) / h0) / (2 / h0 + 2 / h1);
+  const most = 3 * Math.min(Math.abs(d0), Math.abs(d1));
+  return Math.sign(d0) * clamp(m * Math.sign(d0), 0, most);
 }
 
-/** Relax the slopes at one station, or at all of them, to the monotone cubic through the values. */
+/** Smooth one station, or settle all of them together. */
 export function smoothSlopes(doc: DesignDocument, y?: number, ids?: readonly string[]): DesignDocument {
+  let d = smoothPass(doc, y, ids);
+  if (y === undefined) for (let i = 0; i < 12; i++) d = smoothPass(d, y, ids);
+  return d;
+}
+function smoothPass(doc: DesignDocument, y?: number, ids?: readonly string[]): DesignDocument {
   const a = doc.assembly;
   const hit = (q: number) => y === undefined || sameY(q, y) || (a.linked && sameY(q, -y));
-  const relax = (st: readonly { y: number }[], i: number, val: (j: number) => number, old: number) =>
-    (i === 0 || i === st.length - 1 ? old : restSlope({ y: st[i - 1].y, v: val(i - 1), m: 0 }, { y: st[i].y, v: val(i), m: 0 }, { y: st[i + 1].y, v: val(i + 1), m: 0 }));
+  const relax = (st: readonly { y: number }[], i: number, val: (j: number) => number, slope: (j: number) => number) => {
+    if (i === 0 || i === st.length - 1) return slope(i);
+    const [p, q, r] = [i - 1, i, i + 1].map((j) => ({ y: st[j].y, v: val(j), m: slope(j) }));
+    return smoothSlope(p, q, r);
+  };
   return withAssembly(doc, {
-    spine: ids ? a.spine : { ...a.spine, stations: a.spine.stations.map((s, i, st) => (hit(s.y) ? { ...s, slope: relax(st, i, (j) => st[j].dz, s.slope) } : s)) },
+    spine: ids ? a.spine : { ...a.spine, stations: a.spine.stations.map((s, i, st) => (hit(s.y) ? { ...s, slope: relax(st, i, (j) => st[j].dz, (j) => st[j].slope) } : s)) },
     parts: a.parts.map((p) => (p.kind === 'wing-element' && (!ids || ids.includes(p.id))
       ? {
         ...p, stations: p.stations.map((s, i, st) => {
           if (!hit(s.y)) return s;
           const m = { ...s.m };
-          for (const k of stationKeys(p.section)) m[k] = relax(st, i, (j) => st[j].v[k] ?? 0, s.m[k] ?? 0);
+          for (const k of stationKeys(p.section)) m[k] = relax(st, i, (j) => st[j].v[k] ?? 0, (j) => st[j].m[k] ?? 0);
           return { ...s, m };
         }),
       } : p)),

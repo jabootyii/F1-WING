@@ -12,14 +12,18 @@ const loads = (app: Parameters<typeof section>[0]) => app.evaluate(() => {
 
 test.describe('Section', () => {
   test('solves the actual section, and the number shown is the number solved', async ({ app }) => {
-    await expect(app.getByTestId('solve-state')).toHaveText('No flow solved in Design');
+    // Design solves on its own, and Section shows the same result.
+    await expect(app.getByTestId('solve-state')).toHaveAttribute('data-status', 'ready');
+    const inDesign = await downforce(app);
     await section(app);
+    expect(await downforce(app)).toBe(inDesign);
     const l = await loads(app);
     expect(await downforce(app)).toBeCloseTo(l.total, 1);
     expect(l.total).toBeGreaterThan(850);
     expect(l.total).toBeLessThan(900);
     await expect(app.getByText('Inviscid 2D flow through this one cut')).toBeVisible();
-    await expect(app.getByText('N/m section downforce')).toBeVisible();
+    await expect(app.getByText('SECTION DOWNFORCE')).toBeVisible();
+    await expect(app.getByTestId('load-main').locator('.num')).toHaveText(`+${l.each[0].toFixed(1)}`);
   });
 
   test('a flap 2 edit changes flap 1 and the mainplane, and undo restores the result exactly', async ({ app }) => {
@@ -51,9 +55,10 @@ test.describe('Section', () => {
     await app.mouse.move(x, y);
     await app.mouse.down();
     await app.mouse.move(x, y - 12, { steps: 4 });
-    await expect(app.getByTestId('section-result')).toHaveAttribute('data-status', 'stale');
+    await expect(app.getByTestId('section-downforce')).toHaveCount(0);
+    await expect(app.getByTestId('section-result')).toHaveCount(0);
     expect(await app.evaluate(() => [window.__strata.get().section.field, window.__strata.get().section.lines])).toEqual([null, null]);
-    await expect(app.getByText('Solving on release')).toBeVisible();
+    await expect(app.getByTestId('readout-waiting')).toHaveText('Solves on release');
     await app.mouse.up();
     await solved(app);
     expect((await loads(app)).key).not.toBe(first.key);
@@ -81,13 +86,16 @@ test.describe('Section', () => {
     const b = await downforce(app);
     await app.getByRole('button', { name: 'Pin as B' }).click();
     await app.getByRole('button', { name: 'Compare A and B' }).click();
+    await expect(app.getByTestId('compare')).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
     const delta = Number((await app.getByTestId('compare-delta').textContent())!.replace('−', '-'));
     expect(Math.abs(delta - (b - a))).toBeLessThan(0.11);
     await expect(app.locator('.inspector')).toContainText('Flap 2 incidence');
     await expect(app.locator('.inspector')).toContainText('Same conditions');
     await app.waitForTimeout(500);
     await open(app);
-    await app.getByRole('radio', { name: 'Compare' }).click();
+    await app.getByRole('radio', { name: 'Compare', exact: true }).click();
+    await app.getByRole('radio', { name: 'Pinned A and B' }).click();
+    await expect(app.getByTestId('compare')).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
     expect(Number((await app.getByTestId('compare-delta').textContent())!.replace('−', '-'))).toBe(delta);
     await app.getByRole('button', { name: 'Edit A' }).click();
     await solved(app);
@@ -97,7 +105,7 @@ test.describe('Section', () => {
   test('Straight is a separate solve with a wider first slot', async ({ app }) => {
     await section(app);
     const corner = await downforce(app);
-    await app.getByRole('radio', { name: 'Straight' }).click();
+    await app.getByRole('radio', { name: 'Straight', exact: true }).click();
     await expect(app.locator('.gap text').first()).toHaveText('34.2 mm');
     await app.waitForFunction(() => window.__strata.get().section.result?.manifest.pose === 'straight');
     await solved(app);
@@ -107,7 +115,8 @@ test.describe('Section', () => {
   test('refuses a cut through a pylon and offers the nearest clean station', async ({ app }) => {
     await section(app);
     await type(app, 'Station Y', 112);
-    await expect(app.locator('.stage-message')).toContainText('passes through the right pylon');
+    await expect(app.getByTestId('readout')).toContainText('passes through the right pylon');
+    await expect(app.getByTestId('section-downforce')).toHaveCount(0);
     await expect(app.getByTestId('section-result')).toHaveCount(0);
     await expect(app.getByRole('button', { name: 'Pin as A' })).toBeDisabled();
     await app.getByRole('button', { name: /Go to Y/ }).click();

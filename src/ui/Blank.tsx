@@ -50,11 +50,12 @@ export function BlankSheet() {
           onPointerDown={(e) => { if (e.button !== 0) return; e.currentTarget.setPointerCapture(e.pointerId); origin.current = back(e); setLine({ a: back(e), b: back(e) }); }}
           onPointerMove={(e) => { if (origin.current) setLine({ a: origin.current, b: back(e) }); }}
           onPointerCancel={() => { origin.current = null; setLine(null); }}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
+            if (!origin.current) return;
+            const drawn = { a: origin.current, b: back(e) };
             origin.current = null;
-            if (!line) return;
             // Drawn from the trailing edge it means the same chord.
-            const l = line.b[0] < line.a[0] ? { a: line.b, b: line.a } : line;
+            const l = drawn.b[0] < drawn.a[0] ? { a: drawn.b, b: drawn.a } : drawn;
             const k = measure(l);
             setLine(null);
             if (k.chord < 12) return;
