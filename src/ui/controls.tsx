@@ -93,6 +93,8 @@ const PATHS: Record<string, ReactNode> = {
   inspector: <><rect x="3" y="4" width="14" height="12" /><path d="M12 4v12" /></>,
   play: <path d="M7 5l8 5-8 5z" />,
   pause: <path d="M7.500 5v10M12.500 5v10" />,
+  back: <path d="M13.500 5.500 8 10l5.500 4.500zM6.500 5.500v9" />,
+  forward: <path d="M6.500 5.500 12 10l-5.500 4.500zM13.500 5.500v9" />,
   undo: <path d="M4.500 8.500h7.500a3.700 3.700 0 0 1 0 7.400H8M7.500 5 4 8.500 7.500 12" />,
   redo: <path d="M15.500 8.500H8a3.700 3.700 0 0 0 0 7.400h4M12.500 5 16 8.500 12.500 12" />,
   up: <path d="M5.500 12.500 10 8l4.500 4.500" />,

@@ -4,6 +4,7 @@ import type { FieldWindow } from '../solver/field';
 import { db } from '../persistence/db';
 import { openLast, listProjects } from '../persistence/projects';
 import { profileBox } from '../model/construct';
+import { planLevels, type PlaneWindow } from '../field/levels';
 import { findPart, type DesignDocument } from '../model/document';
 import { installedSeedDocument } from '../model/seed';
 import { SOLVER } from '../solver/protocol';
@@ -28,11 +29,30 @@ export function windowOf(doc: DesignDocument): FieldWindow {
   return w;
 }
 
+const planes = new WeakMap<object, PlaneWindow>();
+/** The tunnel plane: 16 by 9, with the wing near its upstream third. The same for both positions and every station. */
+export function tunnelWindow(doc: DesignDocument): PlaneWindow {
+  let w = planes.get(doc.assembly);
+  if (!w) {
+    const boxes = [0, doc.assembly.halfSpan * 0.9].map((y) => profileBox(doc, y)).filter((b) => b !== null);
+    const [x0, x1] = [Math.min(...boxes.map((b) => b.x0), 185), Math.max(...boxes.map((b) => b.x1), 200)];
+    const [z0, z1] = [Math.min(...boxes.map((b) => b.z0), 742), Math.max(...boxes.map((b) => b.z1), 780)];
+    const width = Math.max(1600, 3.7 * (x1 - x0), 4 * (z1 - z0));
+    const height = (width * 9) / 16;
+    const left = (x0 + x1) / 2 - width / 3 + 20;
+    const low = (z0 + z1) / 2 - height * 0.47;
+    w = { x0: left, x1: left + width, z0: low, z1: low + height };
+    planes.set(doc.assembly, w);
+  }
+  return w;
+}
+
 export const client = new SectionClient(new Worker(new URL('../solver/worker.ts', import.meta.url), { type: 'module' }) as never);
 
 /** Loads are live in both workspaces. Streamlines and the field are drawn only in Section. */
 const wantsSolve = (s: State) => s.mode !== 'compare';
 const wantsField = (s: State) => s.mode === 'section';
+const wantsPlane = (s: State) => s.mode === 'tunnel' && s.tunnel.source === 'steady' && s.speedKmh > 0;
 /** Quiet time after a design edit before the solver starts, ms. */
 const SETTLE = 220;
 
@@ -97,7 +117,19 @@ const solveNow = pump(async () => {
       if (!current()) return;
       result = composeResult(solved, request, doc, ev);
       remember(doc, result);
-      set({ section: { status: 'ready', result, field: client.cachedField(request.key) ?? null, lines: null, message: '', nearestCleanY: null } });
+      set({ section: { status: 'ready', result, field: client.cachedField(request.key) ?? null, lines: null, plane: null, planeDone: false, message: '', nearestCleanY: null } });
+    }
+    if (wantsPlane(get())) {
+      if (get().section.planeDone) return;
+      // The worker keeps a limited number of solutions. This is immediate when it still has this one.
+      await client.solve(request);
+      if (!current()) return;
+      const box = tunnelWindow(doc);
+      const specs = planLevels(result.solution.contours, box, Math.min(Infinity, ...result.gaps.map((g) => g.gap)));
+      await client.plane(request.key, `${request.key}|${JSON.stringify(specs)}`, specs, (plane, planeDone) => {
+        if (current()) set((q) => ({ section: { ...q.section, plane, planeDone } }));
+      });
+      return;
     }
     if (!wantsField(get())) return;
     const box = windowOf(doc);
@@ -158,16 +190,18 @@ export async function startEffects(): Promise<void> {
     if (s.draft !== p.draft && s.draft && s.draft !== s.doc && s.section.status !== 'stale' && (s.section.result || s.section.status === 'solving')) {
       // The shape on screen no longer matches the solution: drop the field at once.
       client.invalidate();
-      set({ section: { ...s.section, status: 'stale', field: null, lines: null }, probe: null });
+      set({ section: { ...s.section, status: 'stale', field: null, lines: null, plane: null, planeDone: false }, probe: null });
       return;
     }
     const moved = s.doc !== p.doc || (p.draft !== null && s.draft === null);
-    const inputs = moved || s.stationY !== p.stationY || s.pose !== p.pose || s.panels !== p.panels || (s.mode !== p.mode && wantsSolve(s));
+    const inputs = moved || s.stationY !== p.stationY || s.pose !== p.pose || s.panels !== p.panels || (s.mode !== p.mode && wantsSolve(s)) || (wantsPlane(s) && !wantsPlane(p));
+    // A plane nobody looks at any more is not worth finishing.
+    if (wantsPlane(p) && !wantsPlane(s)) client.cancelPlane();
     if (inputs) {
-      const same = s.mode !== p.mode && !moved && s.stationY === p.stationY && s.pose === p.pose && s.panels === p.panels;
+      const same = !moved && s.stationY === p.stationY && s.pose === p.pose && s.panels === p.panels;
       if (!same && s.section.status !== 'stale' && s.section.status !== 'idle') {
         client.invalidate();
-        set({ section: { ...s.section, status: 'stale', field: null, lines: null }, probe: null });
+        set({ section: { ...s.section, status: 'stale', field: null, lines: null, plane: null, planeDone: false }, probe: null });
       }
       if (wantsSolve(s)) solveSoon(moved && s.mode === 'design' ? SETTLE : 0);
     }

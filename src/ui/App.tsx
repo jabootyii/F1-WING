@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { BRAND } from '../config/brand';
 import { Viewport } from '../viewport/Viewport';
-import { evaluatedOf, get, set, shownDoc, useStore, type Mode, type State, type Tool as ToolName, type ViewName } from '../store/store';
+import { evaluatedOf, get, set, shownDoc, shownRun, useStore, type Mode, type State, type Tool as ToolName, type ViewName } from '../store/store';
 import * as actions from '../store/actions';
 import { cancelGesture, commit, fit, isolate, redo, select, setMode, setPose, setTool, setView, undo } from '../store/actions';
-import { client } from '../store/effects';
+import { client, tunnelWindow } from '../store/effects';
+import * as tunnel from '../store/tunnel';
+import { ratioScale } from '../field/scale';
+import type { PlaneWindow } from '../field/levels';
+import { kmhToMs } from '../core/units';
 import { flush as flushSave, importDesign, retrySave, saveVersion } from '../store/projects';
 import { compareModes, compareRevisions, showCompare } from '../store/compare';
 import { exportAnalysis, exportDesign, exportGlb } from '../store/files';
@@ -26,6 +30,7 @@ import { PartsMenu } from './PartsMenu';
 import { DefectMarks, Hints } from './Hints';
 import { LoadArrow, Readout } from './Readout';
 import { Inspector } from './Inspector';
+import { TRANSPORT, TunnelStage, TUNNEL_DOCK, TUNNEL_HEAD } from './Tunnel';
 import { Icon, Segmented } from './controls';
 import { cameraMoved, useCamera, view } from './view';
 
@@ -73,6 +78,27 @@ function sectionFrame(vp: Viewport, y: number): CameraState {
   return { x: 392, y, z: 792, yaw: -90, pitch: 0, scale, fov: 6 };
 }
 
+/** The plane on screen: of the working design, or of the frozen design of a stored run. */
+function planeWindow(s: State): PlaneWindow {
+  const run = shownRun(s);
+  if (!run) return tunnelWindow(s.doc);
+  const l = run.manifest.plane.levels[0];
+  return { x0: l.x0, x1: l.x0 + (l.nx - 1) * l.step, z0: l.z0, z1: l.z0 + (l.nz - 1) * l.step };
+}
+/** Square on, the plane fills the stage. At an angle it runs from corner to corner, with the wing at the upstream third. */
+function tunnelFrame(vp: Viewport, s: State, dir: { yaw: number; pitch: number; fov: number } | 'side' | 'oblique'): CameraState {
+  const w = planeWindow(s);
+  const y = shownRun(s)?.manifest.geometry.stationY ?? s.stationY;
+  const [cw, ch] = vp.rig.clear;
+  const [lx, lz] = [w.x1 - w.x0, w.z1 - w.z0];
+  if (dir === 'side') return { x: (w.x0 + w.x1) / 2, y, z: (w.z0 + w.z1) / 2, yaw: -90, pitch: 0, scale: Math.max(cw / lx, ch / lz) * 1.002, fov: 6 };
+  const d = dir === 'oblique' ? { yaw: -119, pitch: 20, fov: 14 } : dir;
+  const across = Math.max(0.35, Math.abs(Math.sin((d.yaw * Math.PI) / 180)));
+  // Past the centre line the half towards the camera is longer, and the view steps back to keep it inside.
+  const toward = Math.max(0, d.yaw < 0 ? y : -y);
+  return { ...d, x: w.x0 + lx * 0.45, y: y - 90 - (d.yaw < 0 ? 0.3 : -0.3) * toward, z: w.z0 + lz * 0.44, scale: Math.max(cw / (lx * across) * 0.94, (ch / lz) * 1.08) / (1 + toward / 1100) };
+}
+
 export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -91,6 +117,8 @@ export function App() {
       if (double) isolate(id && get().isolatedId !== id && get().mode === 'design' ? id : null);
       else select(id);
     };
+    vp.onPlane = (p) => { const w = planeWindow(get()); tunnel.setProbe(p[0] < w.x0 || p[0] > w.x1 || p[1] < w.z0 || p[1] > w.z1 ? null : p); };
+    vp.onOrbit = () => { if (get().mode === 'tunnel' && get().tunnel.view !== 'free') set((s) => ({ tunnel: { ...s.tunnel, view: 'free' } })); };
     const insets = () => insetsOf(get());
     const heroFraction: [number, number] = [0.79, 0.74];
     const goView = (name: ViewName, ms: number) => {
@@ -100,6 +128,15 @@ export function App() {
       const [size, shift]: [[number, number], [number, number]] = !doc.assembly.elementOrder.length ? [[0.8, 0.56], [0, -0.13]]
         : name === 'hero' ? [heroFraction, [0, 0]] : tool === 'span' ? [[0.8, 0.5], [0, 0]] : mechanism ? [[0.8, 0.6], [0, 0.13]] : [[0.8, 0.7], [0, 0]];
       vp.moveTo(vp.rig.frame(framePoints(isolatedId, name === 'side' && !mechanism, mechanism), v, size, shift), ms);
+    };
+    /** Geometry and pose on the stage. A stored run is only ever drawn on its own frozen design. */
+    const staged = (s: State) => shownRun(s)?.geometry ?? evaluatedOf(shownDoc(s));
+    const stagedAngle = (s: State): number => shownRun(s)?.manifest.geometry.poseAngleDeg ?? shownAngle(shownDoc(s), s.pose, s.scrub);
+    const openTunnel = (s: State) => vp.setTunnel(s.mode === 'tunnel' && staged(s).assembly.elementOrder.length > 0, shownRun(s)?.manifest.geometry.stationY ?? s.stationY, planeWindow(s));
+    const paint = (s: State) => {
+      const { source, scale, map } = s.tunnel;
+      const r = ratioScale(scale[source], source === 'steady' ? kmhToMs(s.speedKmh) : 1);
+      vp.setTunnelScale(r.lo, r.hi, map);
     };
     /** True when part of the travel would run under the readout or out of the side view. */
     const travelHidden = (): boolean => {
@@ -123,17 +160,17 @@ export function App() {
       geometryFrame = 0;
       if (!queued) return;
       const s = get();
-      vp.setGeometry(evaluatedOf(shownDoc(s)), queued);
+      vp.setGeometry(staged(s), queued);
       queued = null;
       // A changed hinge or endpoint takes effect together with the shape it belongs to.
-      vp.setPose(shownAngle(shownDoc(s), s.pose, s.scrub), 0);
+      vp.setPose(stagedAngle(s), 0);
     };
     const off = useStore.subscribe((s, p) => {
-      if (shownDoc(s).assembly !== shownDoc(p).assembly || (s.draft === null && p.draft !== null)) {
+      if (staged(s) !== staged(p) || (s.draft === null && p.draft !== null)) {
         queued = s.draft && s.draft !== s.doc ? 'drag' : 'render';
         if (!geometryFrame) geometryFrame = requestAnimationFrame(flush);
       }
-      if (!geometryFrame && (s.pose !== p.pose || s.scrub !== p.scrub)) vp.setPose(shownAngle(shownDoc(s), s.pose, s.scrub), s.scrub === null && p.scrub === null ? s.doc.assembly.motion.durationMs : 0);
+      if (!geometryFrame && (s.pose !== p.pose || s.scrub !== p.scrub)) vp.setPose(stagedAngle(s), s.scrub === null && p.scrub === null ? s.doc.assembly.motion.durationMs : 0);
       if (s.tool !== p.tool || s.mode !== p.mode) vp.setSeeThrough(s.mode === 'design' && s.tool === 'mechanism');
       if (s.selectedId !== p.selectedId) vp.setSelection(s.selectedId);
       if (s.isolatedId !== p.isolatedId) vp.setIsolated(s.isolatedId);
@@ -146,30 +183,53 @@ export function App() {
         if (s.mode !== p.mode && s.mode !== 'compare') {
           vp.planar = planar;
           vp.rig.insets = insets();
-          vp.setCut(planar ? s.stationY : null, 720);
-          if (planar) vp.moveTo(sectionFrame(vp, s.stationY), p.mode === 'design' ? 820 : 0);
+          vp.setCut(planar ? s.stationY : null, s.mode === 'tunnel' || p.mode === 'tunnel' ? 0 : 720);
+          openTunnel(s);
+          if (s.mode === 'tunnel') { paint(s); vp.moveTo(tunnelFrame(vp, s, s.tunnel.view === 'side' ? 'side' : 'oblique'), p.mode === 'design' ? 900 : 0); }
+          else if (planar) vp.moveTo(sectionFrame(vp, s.stationY), p.mode === 'design' ? 820 : 0);
           else if (s.viewNonce === p.viewNonce) goView(s.view === 'free' ? 'hero' : s.view, 820);
         } else if (s.mode !== 'compare') {
           vp.setInsets(insets());
+          if (s.mode === 'tunnel' && s.tunnel.view === 'side') vp.moveTo(tunnelFrame(vp, s, 'side'), 260);
           if (planar) vp.moveTo(sectionFrame(vp, vp.rig.state.y), 260);
         }
       }
       if (s.mode === 'section' && s.stationY !== p.stationY) { vp.setCut(s.stationY, 0); vp.rig.state.y = s.stationY; }
+      if (s.mode === 'tunnel' && p.mode === 'tunnel') {
+        const [a, b] = [shownRun(s), shownRun(p)];
+        if (a !== b || s.tunnel.source !== p.tunnel.source) vp.setInsets(insets());
+        if (a !== b || s.stationY !== p.stationY || s.doc.assembly !== p.doc.assembly) {
+          // Square on, the camera travels with the plane. At an angle the plane is seen to move along the span.
+          const moved = vp.rig.state.y;
+          openTunnel(s);
+          if (a !== b && s.tunnel.view !== 'free') vp.moveTo(tunnelFrame(vp, s, s.tunnel.view), 300);
+          else if (!a && s.stationY !== p.stationY && s.tunnel.view === 'side') vp.rig.state.y = moved + s.stationY - p.stationY;
+        }
+        if (s.tunnel.scale !== p.tunnel.scale || s.tunnel.map !== p.tunnel.map || s.speedKmh !== p.speedKmh || s.tunnel.source !== p.tunnel.source) paint(s);
+        if (s.tunnel.viewNonce !== p.tunnel.viewNonce && s.tunnel.view !== 'free') vp.moveTo(tunnelFrame(vp, s, s.tunnel.view), 720);
+        if (s.tunnel.playing !== p.tunnel.playing) vp.setStreaming(s.tunnel.playing);
+        if (s.tunnel.mounts !== p.tunnel.mounts) vp.setMounts(s.tunnel.mounts);
+      }
+      if (s.mode === 'tunnel') {
+        const plane = (q: State) => (q.mode !== 'tunnel' ? null : q.tunnel.source === 'run' ? shownRun(q) && q.tunnel.run.field : q.section.status === 'ready' && q.speedKmh > 0 ? q.section.plane : null);
+        if (plane(s) !== plane(p) || s.tunnel.frame !== p.tunnel.frame) vp.setTunnelField(plane(s));
+      }
       if (s.viewNonce !== p.viewNonce && s.view !== 'free') goView(s.view, 720);
       else if (s.doc !== p.doc && s.doc.assembly.motion !== p.doc.assembly.motion && s.mode === 'design' && s.tool === 'mechanism' && s.view === 'side' && travelHidden()) goView('side', 420);
       if (s.fitNonce !== p.fitNonce) {
         if (s.mode === 'design') {
           const { yaw, pitch, fov } = vp.rig.state;
           vp.moveTo(vp.rig.frame(framePoints(s.isolatedId ?? s.selectedId), { yaw, pitch, fov }, s.isolatedId ?? s.selectedId ? [0.74, 0.6] : heroFraction), 420);
-        } else vp.moveTo(sectionFrame(vp, vp.rig.state.y), 300);
+        } else if (s.mode === 'tunnel') { const { yaw, pitch, fov } = vp.rig.state; vp.moveTo(tunnelFrame(vp, s, s.tunnel.view === 'free' ? { yaw, pitch, fov } : s.tunnel.view), 420); }
+        else vp.moveTo(sectionFrame(vp, vp.rig.state.y), 300);
       }
-      if (s.section !== p.section || s.mode !== p.mode) vp.setHold(s.mode === 'section' && (s.section.status === 'solving' || (s.section.status === 'ready' && !(s.section.field && s.section.lines))));
+      if (s.section !== p.section || s.mode !== p.mode || s.tunnel.source !== p.tunnel.source) vp.setHold(s.mode === 'tunnel' ? s.tunnel.source === 'steady' && (s.section.status === 'solving' || (s.section.status === 'ready' && !s.section.planeDone && s.speedKmh > 0)) : s.mode === 'section' && (s.section.status === 'solving' || (s.section.status === 'ready' && !(s.section.field && s.section.lines))));
       const visible = s.mode === 'section' && s.speedKmh > 0 && s.section.status === 'ready';
       const was = p.mode === 'section' && p.speedKmh > 0 && p.section.status === 'ready';
       if (visible !== was || s.section.field !== p.section.field || s.section.lines !== p.section.lines)
         vp.setFlow(visible ? s.section.field : null, visible ? s.section.lines : null, s.stationY);
     });
-    if (params.has('instrument')) (window as unknown as { __strata: unknown }).__strata = { vp, get, set, client, evaluatedOf, ...actions };
+    if (params.has('instrument')) (window as unknown as { __strata: unknown }).__strata = { vp, get, set, client, evaluatedOf, tunnel, ...actions };
     return () => { off(); cancelAnimationFrame(geometryFrame); vp.dispose(); view.vp = null; };
   }, []);
 
@@ -189,14 +249,16 @@ export function App() {
       if (cmd && k === 'y') { e.preventDefault(); redo(); return; }
       if (cmd || e.altKey) return;
       if (k === 'f') { e.preventDefault(); fit(); }
+      else if (get().mode === 'tunnel' && (k === '2' || k === '4')) { e.preventDefault(); tunnel.tunnelView(k === '2' ? 'side' : 'oblique'); }
+      else if (get().mode === 'tunnel' && get().tunnel.source === 'run' && t === document.body && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); tunnel.step(e.key === 'ArrowLeft' ? -1 : 1); }
       else if (k >= '1' && k <= '4') { e.preventDefault(); setView((['top', 'side', 'rear', 'hero'] as const)[Number(k) - 1]); }
       else if (e.key === ' ' && get().mode !== 'design') {
         // A button reached with the keyboard keeps Space for itself. One left focused by a click does not.
         if (t instanceof HTMLButtonElement) { if (!byPointer) return; t.blur(); }
         e.preventDefault();
-        set({ playing: !get().playing });
+        if (get().mode === 'tunnel') { if (get().tunnel.source === 'run') tunnel.togglePlay(); } else set({ playing: !get().playing });
       }
-      else if (e.key === 'Escape') { const s = get(); if (s.draft) cancelGesture(); else if (s.sketch) set({ sketch: false }); else if (s.isolatedId) isolate(null); else select(null); }
+      else if (e.key === 'Escape') { const s = get(); if (s.draft) cancelGesture(); else if (s.sketch) set({ sketch: false }); else if (s.mode === 'tunnel' && s.tunnel.probe) tunnel.setProbe(null); else if (s.isolatedId) isolate(null); else select(null); }
     };
     // The last second of work is written when the tab is hidden or closed.
     const onHide = () => { if (document.visibilityState === 'hidden') void flushSave(); };
@@ -224,6 +286,7 @@ export function App() {
 
 /** Space the docked panels take from the stage. */
 function insetsOf(s: State) {
+  if (s.mode === 'tunnel') return { left: 0, right: s.inspectorOpen ? (innerWidth < 1100 ? 264 : 296) : 0, top: TUNNEL_HEAD, bottom: TUNNEL_DOCK + (shownRun(s) ? TRANSPORT : 0) };
   const bottom = s.mode === 'section' ? PLOT_HEIGHT : !s.doc.assembly.elementOrder.length ? 0 : s.tool === 'section' ? EDITOR_HEIGHT : s.tool === 'mechanism' && hasMotion(s.doc.assembly) ? DOCK_HEIGHT : 0;
   return { left: s.toolsOpen ? 44 : 0, right: s.inspectorOpen ? (innerWidth < 1100 ? 264 : 296) : 0, top: 0, bottom };
 }
@@ -240,15 +303,16 @@ function Workspace() {
     <>
       {mode === 'section' && (blank ? <div className="stage-message full"><div><p>There is no wing to cut yet.</p><button type="button" className="button" onClick={() => setMode('design')}>Back to Design</button></div></div> : <SectionStage />)}
       {design && blank && <BlankSheet />}
-      {mode !== 'compare' && <LoadArrow />}
+      {mode === 'tunnel' && !overlay && <TunnelStage />}
+      {mode !== 'compare' && mode !== 'tunnel' && <LoadArrow />}
       {design && tool === 'mechanism' && <MechanismOverlay />}
-      <HandlesOverlay />
+      {mode !== 'tunnel' && <HandlesOverlay />}
       {design && <><SpanOverlay /><DefectMarks /></>}
-      {mode !== 'compare' && <Readout />}
+      {mode !== 'compare' && mode !== 'tunnel' && <Readout />}
       {design && !blank && tool === 'section' && <SectionEditor left={left} right={inset} />}
       {design && !blank && tool === 'mechanism' && <MechanismDock left={left} right={inset} />}
       {mode === 'compare' && <CompareStage right={inset} />}
-      {mode !== 'compare' && !overlay && <ToolStrip />}
+      {mode !== 'compare' && mode !== 'tunnel' && !overlay && <ToolStrip />}
       {inspectorOpen && !overlay && <Inspector />}
       <Hints />
       {overlay === 'new' && <NewWing />}
@@ -259,6 +323,7 @@ function Workspace() {
 
 function TitleRail() {
   const { doc, saveStatus, saveProblem, mode, pose, overlay, compare } = useStore((s) => s);
+  const frozen = useStore((s) => s.mode === 'tunnel' && s.tunnel.source === 'run');
   const moves = hasMotion(doc.assembly);
   const blank = !doc.assembly.elementOrder.length;
   const primary = mode === 'compare' ? { label: 'Back to design', run: () => setMode('design'), off: false }
@@ -279,9 +344,9 @@ function TitleRail() {
           : <span className="save" role="status" data-testid="save-state" data-state={saveStatus}>{{ loading: 'Opening', saved: 'Saved', saving: 'Saving' }[saveStatus]}</span>}
       </div>
       <Segmented<Mode> label="Mode" value={mode} onChange={toMode}
-        options={[{ value: 'design', label: 'Design' }, { value: 'section', label: 'Section' }, { value: 'compare', label: 'Compare' }]} />
+        options={[{ value: 'design', label: 'Design' }, { value: 'section', label: 'Section' }, { value: 'tunnel', label: 'Tunnel' }, { value: 'compare', label: 'Compare' }]} />
       <div className="rail-right">
-        {mode !== 'compare' && moves && <Segmented compact label="Wing position" value={pose} onChange={setPose} options={[{ value: 'corner', label: 'Corner' }, { value: 'straight', label: 'Straight' }]} />}
+        {mode !== 'compare' && !frozen && moves && <Segmented compact label="Wing position" value={pose} onChange={setPose} options={[{ value: 'corner', label: 'Corner' }, { value: 'straight', label: 'Straight' }]} />}
         <button type="button" className="primary" disabled={primary.off} onClick={primary.run}>{primary.label}</button>
       </div>
     </header>
@@ -363,7 +428,8 @@ function ToolStrip() {
 }
 
 function BottomStrip() {
-  const { mode, stationY, pose, view: v, section, notice, quiet, panels, scrub, compare } = useStore((s) => s);
+  const { mode, stationY, pose, view: v, section, notice, quiet, panels, scrub, compare, tunnel: t } = useStore((s) => s);
+  const run = useStore(shownRun);
   const blank = useStore((s) => s.doc.assembly.elementOrder.length === 0);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -374,14 +440,15 @@ function BottomStrip() {
   }, [notice]);
   const solved = compare.cases?.filter((c) => c.result).length ?? 0;
   const solve = blank ? 'No wing yet' : mode === 'compare' ? { idle: 'Nothing to solve', solving: 'Solving both sides', ready: solved === 2 ? 'Both sides solved' : solved === 1 ? 'One side solved' : 'Neither side solved' }[compare.status]
-    : section.status === 'ready' && section.result ? `Solved in ${section.result.ms.toFixed(0)} ms, ${section.result.solution.n} panels`
+    : mode === 'tunnel' && t.source === 'run' ? (run ? `Snapshot ${t.frame + 1} of ${run.frames.length}` : 'No run open')
+      : section.status === 'ready' && section.result ? `Solved in ${section.result.ms.toFixed(0)} ms, ${section.result.solution.n} panels`
       : { idle: 'Not solved', solving: `Solving, ${panels} panels per contour`, stale: 'Out of date', rejected: 'No solution at this cut', error: 'Solver error', ready: '' }[section.status];
   return (
     <footer className="strip">
       <span>mm, deg</span>
-      {mode !== 'compare' && <span className="num">Y {stationY < 0 ? `−${-stationY}` : stationY}</span>}
-      <span>{mode === 'design' ? (v === 'free' ? 'Free view' : VIEWS[v].label) : mode === 'section' ? 'Section plane' : 'Side by side'}</span>
-      {mode !== 'compare' && <span>{scrub !== null ? 'Between positions' : pose === 'corner' ? 'Corner' : 'Straight'}</span>}
+      {mode !== 'compare' && !(mode === 'tunnel' && t.source === 'run') && <span className="num">Y {stationY < 0 ? `−${-stationY}` : stationY}</span>}
+      <span>{mode === 'design' ? (v === 'free' ? 'Free view' : VIEWS[v].label) : mode === 'section' ? 'Section plane' : mode === 'tunnel' ? 'Tunnel plane' : 'Side by side'}</span>
+      {mode !== 'compare' && !(mode === 'tunnel' && t.source === 'run') && <span>{scrub !== null ? 'Between positions' : pose === 'corner' ? 'Corner' : 'Straight'}</span>}
       <span className={visible && notice ? `notice ${notice.tone}` : 'notice'} role="status" aria-live="polite">{visible && notice ? notice.text : ''}{visible && notice?.action && <button type="button" onClick={() => { setVisible(false); notice.action?.run(); }}>{notice.action.label}</button>}</span>
       <span data-testid="solve-state" data-status={mode === 'compare' ? compare.status : section.status}>{solve}</span>
       <button type="button" className="strip-button" aria-pressed={quiet} title="30 fps while moving, shorter refinement" onClick={() => set({ quiet: !quiet })}>Quiet</button>

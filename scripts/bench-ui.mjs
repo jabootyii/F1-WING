@@ -124,6 +124,45 @@ await withServer(async () => {
   out.memoryOver40Edits = { before, after };
 
   lap('memory');
+  // Tunnel: from a committed edit to the first coarse plane and to the finished one, then playback of the stored run.
+  await page.getByRole('radio', { name: 'Tunnel', exact: true }).click(); await page.waitForTimeout(200); await settle(page);
+  const plane = { first: [], done: [] };
+  for (let i = 0; i < 5; i++) {
+    const r = await page.evaluate(async (k) => {
+      const a = window.__strata;
+      const doc = structuredClone(a.get().doc);
+      for (const q of doc.assembly.parts.find((p) => p.id === 'flap-2').stations) q.v.incidence = 11 - k * 0.27;
+      const t = performance.now();
+      a.commit(doc);
+      const hash = a.evaluatedOf(doc).designHash;
+      const until = (test) => new Promise((done) => { const w = () => { const q = a.get().section; if (q.status === 'ready' && q.result.manifest.designHash === hash && test(q)) done(performance.now() - t); else setTimeout(w, 2); }; w(); });
+      const first = await until((q) => q.plane);
+      return { first, done: await until((q) => q.planeDone) };
+    }, i);
+    plane.first.push(r.first); plane.done.push(r.done);
+    await settle(page);
+  }
+  out.tunnel = { editToFirstPlaneMs: stat(plane.first), editToFullPlaneMs: stat(plane.done) };
+  await page.getByRole('radio', { name: 'Time history' }).click();
+  await page.waitForFunction(() => window.__strata.get().tunnel.run.status !== 'loading');
+  if (await page.evaluate(() => window.__strata.get().tunnel.run.status) === 'ready') {
+    await settle(page);
+    out.tunnel.playback = await page.evaluate(() => new Promise((done) => {
+      const a = window.__strata;
+      let [seen, last, skipped] = [0, a.get().tunnel.frame, 0];
+      const n = a.get().tunnel.run.loaded.frames.length;
+      const t = performance.now();
+      a.tunnel.play();
+      const w = () => {
+        const f = a.get().tunnel.frame;
+        if (f !== last) { seen++; skipped += ((f - last + n) % n) - 1; last = f; }
+        if (performance.now() - t < 6000) setTimeout(w, 5); else { a.tunnel.stop(); done({ snapshotsPerSecond: +(seen / 6).toFixed(1), asked: 10, skipped }); }
+      };
+      w();
+    }));
+  }
+  await page.getByRole('radio', { name: 'Design', exact: true }).click(); await page.waitForTimeout(200); await settle(page);
+  lap('tunnel');
   const f0 = await page.evaluate(() => window.__strata.vp.stats.frames);
   const c0 = await metric('TaskDuration');
   await page.waitForTimeout(4000);

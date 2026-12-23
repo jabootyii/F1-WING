@@ -3,7 +3,7 @@ import {
   MeshPhysicalMaterial, PCFShadowMap, Plane, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
   type Texture, type WebGLRenderTarget,
 } from 'three';
-import { DESIGN_TO_SCENE_MATRIX, designToScene, type Vec3 } from '../core/frames';
+import { DESIGN_TO_SCENE_MATRIX, designToScene, sceneToDesign, type Vec3 } from '../core/frames';
 import type { EvaluatedAssembly } from '../geometry/evaluate';
 import { easePose, poseMatrix } from '../geometry/motion';
 import { envelopeFloor, PROFILE_ENVELOPE } from '../geometry/checks';
@@ -12,11 +12,17 @@ import type { FieldSample, Streamline } from '../solver/field';
 import { createMaterials, patchLighting, type MaterialSet } from './materials';
 import { buildStudioEnvironment } from './studio';
 import { hdrTarget, Passes } from './passes';
-import { CameraRig, mixState, type CameraState, type Insets } from './rig';
+import type { PlaneWindow, VelocityField } from '../field/levels';
+import type { SpeedMap } from '../field/scale';
+import { basisOf, CameraRig, mixState, type CameraState, type Insets } from './rig';
 import { SectionPlane, TRACER_CLOCK } from './plane';
+import { FeatureLines, neutralMaterials, TunnelPlane } from './tunnel';
 
 export const STUDIO_FLOOR_Z = 493;
 const BACKGROUND = '#0B0D10';
+const TUNNEL_BACKGROUND = '#07090B';
+/** Within this many degrees of a square-on view the wing in front of the plane has withdrawn completely, and by the second it is whole. */
+const CLEAR_VIEW: readonly [number, number] = [5, 16];
 
 export interface ViewportStats {
   frames: number;
@@ -87,6 +93,20 @@ export class Viewport {
   private readonly floor: Mesh<PlaneGeometry, MeshPhysicalMaterial>;
   private readonly floorFade = { value: 1 };
   private readonly clip = new Plane(new Vector3(0, 0, -1), 10);
+  /** Second limit, used only in the tunnel: how far the kept half reaches from the plane. */
+  private readonly clipOuter = new Plane(new Vector3(0, 0, 1), 10);
+  readonly tunnel = new TunnelPlane();
+  private readonly lines: FeatureLines;
+  private readonly neutral: ReturnType<typeof neutralMaterials>;
+  private tunnelOn = false;
+  private tunnelY = 0;
+  private near: { side: 1 | -1; reach: number } = { side: -1, reach: 1 };
+  /** Snapshots are being played: each is drawn once at full size, without refinement. */
+  private streaming = false;
+  private mounts = false;
+  onPlane: ((point: [number, number]) => void) | null = null;
+  /** The person turned the camera by hand. */
+  onOrbit: (() => void) | null = null;
   private rtHigh: WebGLRenderTarget | null = null;
   private rtLow: WebGLRenderTarget | null = null;
   private rtAccum: WebGLRenderTarget | null = null;
@@ -132,14 +152,18 @@ export class Viewport {
     this.environment = buildStudioEnvironment(this.renderer, software ? 256 : 512);
     this.scene.environment = this.environment;
     this.scene.background = new Color(BACKGROUND);
-    this.materials = createMaterials([this.clip]);
-    this.mask.clippingPlanes = this.ghost.clippingPlanes = [this.clip];
+    const clips = [this.clip, this.clipOuter];
+    this.materials = createMaterials(clips);
+    this.mask.clippingPlanes = this.ghost.clippingPlanes = clips;
+    this.neutral = neutralMaterials(clips);
+    this.lines = new FeatureLines(clips);
 
     const m = new Matrix4().fromArray([...DESIGN_TO_SCENE_MATRIX]);
     const root = new Group();
     for (const g of [root, this.moving]) g.matrixAutoUpdate = false;
     root.matrix.copy(m);
-    root.add(this.fixed, this.moving, this.guide);
+    root.add(this.fixed, this.moving, this.guide, this.tunnel.group, this.lines.fixed);
+    this.moving.add(this.lines.moving);
     this.scene.add(root);
 
     const map = software ? 1024 : 2048;
@@ -212,8 +236,11 @@ export class Viewport {
       const home = b.group === 'moving' ? this.moving : this.fixed;
       if (mesh.parent !== home) home.add(mesh);
       mesh.geometry = g;
-      mesh.userData.finishes = data.groups.map((q) => this.materials[q.finish]);
+      mesh.userData.studio = data.groups.map((q) => this.materials[q.finish]);
+      mesh.userData.plain = data.groups.map(() => (ev.assembly.parts.find((p) => p.id === b.partId)?.kind === 'wing-element' ? this.neutral.wing : this.neutral.support));
+      mesh.userData.finishes = this.tunnelOn ? mesh.userData.plain : mesh.userData.studio;
       mesh.userData.span = b.span;
+      mesh.userData.mount = !['wing-element', 'endplate'].includes(ev.assembly.parts.find((p) => p.id === b.partId)?.kind ?? '');
       mesh.material = this.ghosted.has(b.id) ? data.groups.map(() => this.ghost) : mesh.userData.finishes;
     }
     for (const [id, mesh] of this.bodies) if (!keep.has(id)) { mesh.geometry.dispose(); mesh.removeFromParent(); this.bodies.delete(id); }
@@ -221,6 +248,7 @@ export class Viewport {
     this.shaping = quality === 'drag';
     this.setAngle(this.angle);
     if (this.cutTarget !== null) this.plane.setCut(ev, this.cutTarget);
+    if (this.tunnelOn) { this.tunnel.setCut(ev, this.tunnelY, this.near.side); this.lines.build(ev); }
     this.applyVisibility();
     this.stats.geometryMs = performance.now() - t0;
     this.touch(quality === 'drag');
@@ -260,6 +288,7 @@ export class Viewport {
     this.moving.matrixWorldNeedsUpdate = true;
     this.shadowsCurrent = false;
     this.plane.setPose(m);
+    this.tunnel.setPose(m);
   }
 
   /** Cut the display at a station, or restore the whole wing. The design itself is never cut. */
@@ -278,7 +307,88 @@ export class Viewport {
     this.touch();
   }
   private setClip(y: number): void { this.cutY = y; this.clip.constant = -y / 1000; }
-  private setStudio(v: number): void { this.studio = v; this.floorFade.value = v; this.floor.visible = v > 0.01; }
+  private setStudio(v: number): void { this.studio = v; this.floorFade.value = v; this.floor.visible = v > 0.01 && !this.tunnelOn; }
+
+  /* ---------------------------------------------------------------- tunnel */
+
+  /** Switch the stage between the studio and the measuring plane. The wing itself is the same geometry. */
+  setTunnel(on: boolean, y: number, window: PlaneWindow): void {
+    const changed = on !== this.tunnelOn;
+    this.tunnelOn = on;
+    this.tunnelY = y;
+    this.tunnel.group.visible = this.lines.fixed.visible = this.lines.moving.visible = on;
+    if (on) {
+      this.tunnel.setWindow(window, y);
+      this.tunnel.setCut(this.ev, y, this.near.side);
+      if (changed && this.ev) this.lines.build(this.ev);
+      this.near = { ...this.near, reach: -1 };
+    } else if (changed) {
+      this.lines.clear();
+      this.tunnel.setCut(null, 0, 1);
+      this.tunnel.setField(null);
+      this.streaming = false;
+      this.clip.set(new Vector3(0, 0, -1), 10);
+      this.clipOuter.constant = 10;
+      this.fixed.visible = this.moving.visible = true;
+      this.setClip(this.cutTarget ?? -700);
+    }
+    if (changed) {
+      this.scene.background = new Color(on ? TUNNEL_BACKGROUND : BACKGROUND);
+      for (const m of this.bodies.values()) { m.userData.finishes = on ? m.userData.plain : m.userData.studio; m.material = m.userData.finishes; }
+      this.ghosted.clear();
+      this.setStudio(this.studio);
+      this.applyVisibility();
+    }
+    this.touch();
+  }
+  setTunnelField(f: VelocityField | null): void { this.tunnel.setField(f); this.touch(); }
+  setTunnelScale(lo: number, hi: number, map: SpeedMap): void { this.tunnel.setScale(lo, hi, map); this.touch(); }
+  /** Mounts take no part in a 2D cut and stand in front of it, so the tunnel can leave them out. */
+  setMounts(on: boolean): void { if (on !== this.mounts) { this.mounts = on; this.applyVisibility(); this.touch(); } }
+  setStreaming(on: boolean): void { if (on !== this.streaming) { this.streaming = on; this.touch(); } }
+  /** How much of the near half stands in front of the plane, 0 to 1. */
+  get foreground(): number { return this.tunnelOn ? Math.max(0, this.near.reach) : 1; }
+
+  /** Keep the half on the camera's side. Seen square on, that half withdraws so the cut stands alone. */
+  private updateTunnel(): void {
+    if (!this.tunnelOn) return;
+    const { yaw, pitch } = this.rig.state;
+    const n = basisOf(yaw, pitch).back[1];
+    const side = n > 0.02 ? 1 : n < -0.02 ? -1 : this.near.side;
+    const off = (Math.acos(Math.min(1, Math.abs(n))) * 180) / Math.PI;
+    const t = Math.min(1, Math.max(0, (off - CLEAR_VIEW[0]) / (CLEAR_VIEW[1] - CLEAR_VIEW[0])));
+    const reach = t * t * (3 - 2 * t);
+    if (side === this.near.side && reach === this.near.reach) return;
+    if (side !== this.near.side) this.tunnel.setCut(this.ev, this.tunnelY, side);
+    this.near = { side, reach };
+    const far = ((this.ev?.assembly.halfSpan ?? 575) + Math.abs(this.tunnelY) + 40) * reach;
+    // Scene z is −Y. A point stays when side·(Y − station) lies between 0 and `far`.
+    this.clip.set(new Vector3(0, 0, -side), (-side * this.tunnelY) / 1000);
+    this.clipOuter.set(new Vector3(0, 0, side), (side * this.tunnelY + far) / 1000);
+    this.fixed.visible = this.moving.visible = this.lines.fixed.visible = reach > 0;
+    this.shadowsCurrent = false;
+    this.sceneDirty = true;
+  }
+
+  /** Design coordinates XR and Z of the point of the plane under a screen position, or null when it faces away. */
+  planePoint(clientX: number, clientY: number): [number, number] | null {
+    const rect = this.canvas.getBoundingClientRect();
+    this.rig.jitter = [0, 0];
+    this.rig.apply();
+    const ray = new Raycaster();
+    ray.setFromCamera(new Vector2(((clientX - rect.left) / rect.width) * 2 - 1, 1 - ((clientY - rect.top) / rect.height) * 2), this.rig.camera);
+    const hit = ray.ray.intersectPlane(new Plane(new Vector3(0, 0, 1), this.tunnelY / 1000), new Vector3());
+    if (!hit) return null;
+    const p = sceneToDesign([hit.x, hit.y, hit.z]);
+    return [p[0], p[2]];
+  }
+  /** True when part of the wing stands between the camera and a point of the plane. */
+  hidden(x: number, z: number): boolean {
+    if (!this.tunnelOn || this.near.reach <= 0) return false;
+    const [px, py] = this.rig.project([x, this.tunnelY, z]);
+    const rect = this.canvas.getBoundingClientRect();
+    return this.pick(px + rect.left, py + rect.top) !== null;
+  }
 
   setFlow(field: FieldSample | null, lines: Streamline[] | null, y: number): void {
     this.plane.setField(field, y);
@@ -298,7 +408,7 @@ export class Viewport {
   private updateGhosts(): void {
     const { yaw, pitch } = this.rig.state;
     const sideways = Math.sin((yaw * Math.PI) / 180);
-    const on = (this.selected !== null || this.seeThrough) && this.isolated === null && this.cutTarget === null && Math.abs(sideways) > 0.94 && Math.abs(pitch) < 30;
+    const on = !this.tunnelOn && (this.selected !== null || this.seeThrough) && this.isolated === null && this.cutTarget === null && Math.abs(sideways) > 0.94 && Math.abs(pitch) < 30;
     const limit = (this.ev?.assembly.halfSpan ?? 575) * 0.86;
     const next = new Set<string>();
     if (on) for (const [id, m] of this.bodies) {
@@ -317,7 +427,7 @@ export class Viewport {
 
   private applyVisibility(): void {
     this.shadowsCurrent = false;
-    for (const mesh of this.bodies.values()) mesh.visible = this.isolated === null || mesh.userData.partId === this.isolated;
+    for (const mesh of this.bodies.values()) mesh.visible = this.tunnelOn ? this.mounts || !mesh.userData.mount : this.isolated === null || mesh.userData.partId === this.isolated;
     this.maskDirty = true;
   }
 
@@ -367,6 +477,7 @@ export class Viewport {
       const dy = e.clientY - drag.y;
       drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
       if (drag.moved < 3) return;
+      if (!drag.pan) this.onOrbit?.();
       this.goal = drag.pan ? this.panned(drag.s, dx, dy) : { ...drag.s, yaw: drag.s.yaw - dx * 0.28, pitch: Math.min(89.9, Math.max(-60, drag.s.pitch + dy * 0.24)) };
       this.touch(true);
     }, { signal });
@@ -377,7 +488,8 @@ export class Viewport {
         const again = last && e.timeStamp - last.t < 450 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 8 ? last : null;
         const id = again ? again.id : this.pick(e.clientX, e.clientY);
         last = again ? null : { id, x: e.clientX, y: e.clientY, t: e.timeStamp };
-        this.onPick?.(id, again !== null);
+        const point = this.tunnelOn && id === null ? this.planePoint(e.clientX, e.clientY) : null;
+        if (point) this.onPlane?.(point); else this.onPick?.(id, again !== null);
       }
       drag = null;
     };
@@ -419,8 +531,9 @@ export class Viewport {
     const ndc = new Vector2(((clientX - rect.left) / rect.width) * 2 - 1, 1 - ((clientY - rect.top) / rect.height) * 2);
     const ray = new Raycaster();
     ray.setFromCamera(ndc, this.rig.camera);
+    if (this.tunnelOn && this.near.reach <= 0) return null;
     const hits = ray.intersectObjects([...this.bodies.values()].filter((m) => m.visible), false).filter((h) => (h.object as Mesh).material instanceof Array && ((h.object as Mesh).material as unknown[])[0] !== this.ghost);
-    const hit = hits.find((h) => this.clip.distanceToPoint(h.point) >= 0);
+    const hit = hits.find((h) => this.clip.distanceToPoint(h.point) >= 0 && this.clipOuter.distanceToPoint(h.point) >= 0);
     return hit ? (hit.object.userData.partId as string) : null;
   }
 
@@ -509,12 +622,16 @@ export class Viewport {
     }
 
     this.updateGhosts();
+    this.updateTunnel();
     this.updateStudioLevel();
     if (active || this.sceneDirty) { this.accumulated = 0; this.maskDirty = true; }
     const budget = this.quiet ? Math.min(16, this.samples) : this.samples;
     if (active) {
       this.renderScene(this.rtLow ?? this.rtHigh, null);
       this.stats.settled = false;
+    } else if (this.streaming) {
+      if (this.sceneDirty) this.renderScene(this.rtHigh, null);
+      this.accumulated = budget;
     } else if (this.accumulated < (this.held ? 1 : budget)) {
       this.renderScene(this.rtHigh, this.accumulated);
       this.passes.blend((this.rtHigh as WebGLRenderTarget).texture, this.rtAccum as WebGLRenderTarget, 1 / (this.accumulated + 1));
@@ -522,11 +639,12 @@ export class Viewport {
     }
     this.sceneDirty = false;
     this.renderMask();
-    const source = active ? (this.rtLow ?? this.rtHigh) : this.rtAccum;
+    const source = active ? (this.rtLow ?? this.rtHigh) : this.streaming ? this.rtHigh : this.rtAccum;
     const u = this.passes.output.uniforms;
     u.tMap.value = (source as WebGLRenderTarget).texture;
     u.tMask.value = this.rtMask?.texture;
-    u.uMask.value = this.selected && this.cutTarget === null ? 0.95 : 0;
+    u.uMask.value = this.selected && this.cutTarget === null && !this.tunnelOn ? 0.95 : 0;
+    u.uFlat.value = this.tunnelOn ? 1 : 0;
     u.uPx.value.set(1.1 / this.rig.width, 1.1 / this.rig.height);
     u.uDim.value = 1 - 0.55 * (1 - this.studio);
     this.passes.run(this.passes.output, null);
@@ -608,7 +726,7 @@ export class Viewport {
   }
 
   private renderMask(): void {
-    if (!this.maskDirty || !this.selected || this.cutTarget !== null) return;
+    if (!this.maskDirty || !this.selected || this.cutTarget !== null || this.tunnelOn) return;
     this.maskDirty = false;
     const hidden: Mesh[] = [];
     for (const m of this.bodies.values()) if (m.visible && m.userData.partId !== this.selected) { m.visible = false; hidden.push(m); }
@@ -644,6 +762,10 @@ export class Viewport {
     this.ghost.dispose();
     this.environment.dispose();
     this.plane.dispose();
+    this.tunnel.dispose();
+    this.lines.dispose();
+    this.neutral.wing.dispose();
+    this.neutral.support.dispose();
     this.passes.dispose();
     for (const t of [this.rtHigh, this.rtLow, this.rtAccum, this.rtMask]) t?.dispose();
     this.renderer.dispose();

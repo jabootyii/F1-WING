@@ -1,5 +1,5 @@
 import {
-  Color, HalfFloatType, Mesh, NoBlending, NormalBlending, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial,
+  AddEquation, Color, ConstantAlphaFactor, CustomBlending, HalfFloatType, Mesh, NoBlending, OneMinusConstantAlphaFactor, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial,
   Vector2, WebGLRenderTarget, type Texture, type WebGLRenderer,
 } from 'three';
 
@@ -12,15 +12,17 @@ export class Passes {
   private readonly quad = new Mesh(new PlaneGeometry(2, 2));
   readonly accumulate = new ShaderMaterial({
     vertexShader: VERT,
-    fragmentShader: /* glsl */ `uniform sampler2D tMap; uniform float uWeight; varying vec2 vUv;
-      void main(){ gl_FragColor = vec4(min(texture2D(tMap, vUv).rgb, vec3(24.0)), uWeight); }`,
-    uniforms: { tMap: { value: null }, uWeight: { value: 1 } },
-    depthTest: false, depthWrite: false, transparent: true, blending: NormalBlending,
+    fragmentShader: /* glsl */ `uniform sampler2D tMap; varying vec2 vUv;
+      void main(){ gl_FragColor = min(texture2D(tMap, vUv), vec4(24.0)); }`,
+    uniforms: { tMap: { value: null } },
+    // The weight is a blend constant, so alpha is averaged like the colours.
+    depthTest: false, depthWrite: false, transparent: true, blending: CustomBlending, blendEquation: AddEquation,
+    blendSrc: ConstantAlphaFactor, blendDst: OneMinusConstantAlphaFactor, blendAlpha: 1,
   });
   readonly output = new ShaderMaterial({
     vertexShader: VERT,
     fragmentShader: /* glsl */ `
-      uniform sampler2D tMap; uniform sampler2D tMask; uniform vec2 uPx; uniform float uMask; uniform vec3 uAccent; uniform float uDim;
+      uniform sampler2D tMap; uniform sampler2D tMask; uniform vec2 uPx; uniform float uMask; uniform vec3 uAccent; uniform float uDim; uniform float uFlat;
       varying vec2 vUv;
       // Identity below 0.62, then a smooth shoulder. Near-black studio values keep their exact colour.
       vec3 shoulder(vec3 c){
@@ -34,7 +36,10 @@ export class Passes {
       vec3 toSrgb(vec3 c){ return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
       float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
       void main(){
-        vec3 c = shoulder(texture2D(tMap, vUv).rgb * uDim);
+        vec4 s = texture2D(tMap, vUv);
+        vec3 c = shoulder(s.rgb * uDim);
+        // Field colours carry alpha 0. They skip the tone curve and stay exactly the colours of the legend.
+        if (uFlat > 0.0) c = mix(s.rgb, c, clamp(s.a, 0.0, 1.0));
         if (uMask > 0.0) {
           float hi = 0.0; float lo = 1.0;
           for (int i = 0; i < 8; i++) {
@@ -50,7 +55,7 @@ export class Passes {
       }`,
     uniforms: {
       tMap: { value: null }, tMask: { value: null }, uPx: { value: new Vector2() }, uMask: { value: 0 },
-      uAccent: { value: new Color('#98D9F0') }, uDim: { value: 1 },
+      uAccent: { value: new Color('#98D9F0') }, uDim: { value: 1 }, uFlat: { value: 0 },
     },
     depthTest: false, depthWrite: false, blending: NoBlending,
   });
@@ -69,7 +74,7 @@ export class Passes {
   }
   blend(map: Texture, target: WebGLRenderTarget, weight: number): void {
     this.accumulate.uniforms.tMap.value = map;
-    this.accumulate.uniforms.uWeight.value = weight;
+    this.accumulate.blendAlpha = weight;
     this.run(this.accumulate, target);
   }
   dispose(): void {

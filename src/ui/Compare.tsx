@@ -6,7 +6,8 @@ import { cutOf } from '../store/derived';
 import { exportComparison } from '../store/files';
 import { findPart, hasMotion, type PoseName } from '../model/document';
 import { describeDifferences } from '../model/commands';
-import { cpGradientCss, speedGradientCss } from '../core/colormap';
+import { cpGradientCss } from '../core/colormap';
+import { ratioScale, scaleCss, ticks, type SpeedMap, type SpeedScale } from '../field/scale';
 import { kmhToMs } from '../core/units';
 import { REFERENCE_CHORD_MM, sectionLoads } from '../solver/loads';
 import { chordFractions } from '../solver/table';
@@ -44,6 +45,8 @@ const EMPTY: Record<CompareTab, string> = {
 export function CompareStage({ right }: { right: number }) {
   const { compare, doc, versions, projects, project, playing } = useStore((s) => s);
   const { cases, tab, quantity } = compare;
+  const map = useStore((s) => s.tunnel.map);
+  const scale = useStore((s) => s.tunnel.scale.steady);
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<[number, number]>([0, 0]);
   const [view, setView] = useState<PaneView | null>(null);
@@ -106,8 +109,8 @@ export function CompareStage({ right }: { right: number }) {
       {usable && cases && shown ? (
         <>
           <div className="pane-row" style={{ height: ph }}>
-            {cases.map((c, i) => <FlowPane key={c.key} c={c} other={cases[1 - i]} quantity={quantity} view={shown} width={pw} height={ph} clock={clock} probe={probe} onProbe={setProbe} onView={setView} title={tab === 'revisions' ? pick(i as 0 | 1) : undefined} />)}
-            <Legend quantity={quantity} cases={cases} />
+            {cases.map((c, i) => <FlowPane key={c.key} c={c} other={cases[1 - i]} quantity={quantity} paint={{ map, ...ratioScale(scale, kmhToMs(c.speedKmh)) }} view={shown} width={pw} height={ph} clock={clock} probe={probe} onProbe={setProbe} onView={setView} title={tab === 'revisions' ? pick(i as 0 | 1) : undefined} />)}
+            <Legend quantity={quantity} cases={cases} scale={scale} map={map} />
           </div>
           <ElementPlots cases={cases} width={width} />
         </>
@@ -116,15 +119,16 @@ export function CompareStage({ right }: { right: number }) {
   );
 }
 
-function Legend({ quantity, cases }: { quantity: 'speed' | 'cp'; cases: readonly CompareCase[] }) {
+/** The speed scale is the one set in Tunnel. It is shared by both sides and never fitted to either. */
+function Legend({ quantity, cases, scale, map }: { quantity: 'speed' | 'cp'; cases: readonly CompareCase[]; scale: SpeedScale; map: SpeedMap }) {
   const speed = quantity === 'speed';
-  const ticks: [number, string][] = speed ? [[0, '0'], [0.2, '0.5'], [0.4, '1'], [0.6, '1.5'], [0.8, '2'], [1, '≥2.5']] : [[0, '≤−2'], [1 / 3, '−1'], [2 / 3, '0'], [1, '+1']];
-  const same = cases[0].speedKmh === cases[1].speedKmh;
+  const marks: [number, string][] = speed ? ticks(scale.lo, scale.hi, 5).map((t) => [(t - scale.lo) / (scale.hi - scale.lo), String(t)]) : [[0, '≤−2'], [1 / 3, '−1'], [2 / 3, '0'], [1, '+1']];
+  const ratio = ratioScale(scale, kmhToMs(cases[0].speedKmh));
   return (
-    <div className="pane-legend">
-      <span>{speed ? `Local speed ÷ ${same ? `${cases[0].speedKmh} km/h` : 'free stream'}` : 'Pressure coefficient Cp'}</span>
-      <i style={{ background: speed ? speedGradientCss() : cpGradientCss() }} />
-      <span className="cp-ticks">{ticks.map(([p, t]) => <b key={t} style={{ left: `${p * 100}%` }}>{t}</b>)}</span>
+    <div className="pane-legend" data-lo={speed ? ratio.lo : -2} data-hi={speed ? ratio.hi : 1}>
+      <span>{speed ? `Velocity magnitude, ${scale.unit === 'ms' ? 'm/s' : 'V/U∞'}` : 'Pressure coefficient Cp'}</span>
+      <i style={{ background: speed ? scaleCss(map, ratio.lo, ratio.hi) : cpGradientCss() }} />
+      <span className="cp-ticks">{marks.map(([p, t]) => <b key={t} style={{ left: `${p * 100}%` }}>{t}</b>)}</span>
       <span className="fine">Same scale, seeds and camera. Tracers slowed {Math.round((kmhToMs(cases[0].speedKmh) * 1000) / TRACER_CLOCK) || 0}×</span>
     </div>
   );

@@ -15,6 +15,11 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "evidence": "node scripts/capture-evidence.mjs",
+    "record": "node scripts/record-tunnel.mjs",
+    "cfd:preflight": "bash cfd/preflight.sh",
+    "cfd:case": "vite-node cfd/case.ts --",
+    "cfd:run": "bash cfd/run.sh",
+    "cfd:pack": "vite-node cfd/pack.ts --",
     "bench": "node scripts/bench-ui.mjs",
     "convergence": "vite-node scripts/convergence.ts",
     "measure": "vite-node scripts/measure.ts"

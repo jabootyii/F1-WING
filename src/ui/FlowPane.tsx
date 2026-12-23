@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef } from 'react';
 import type { CompareCase } from '../store/store';
 import type { FieldSample, Streamline } from '../solver/field';
 import { cutOf } from '../store/derived';
-import { cpColor, speedColor } from '../core/colormap';
+import { cpColor } from '../core/colormap';
+import { speedPaint, type SpeedMap } from '../field/scale';
 import { sectionLoads } from '../solver/loads';
+import { kmhToMs } from '../core/units';
 import { arrowOf } from './Readout';
 import { contourPath, fmt } from './format';
 
@@ -12,9 +14,11 @@ export interface PaneView { x: number; z: number; k: number }
 export interface Probe { x: number; z: number }
 
 const STEP = 2;
+/** Limits of the speed scale as multiples of the free stream of one side. */
+export interface PanePaint { map: SpeedMap; lo: number; hi: number }
 
 /** Field as an image on a uniform grid, in fixed colours. Row 0 is the top. */
-function raster(f: FieldSample, quantity: 'speed' | 'cp'): { canvas: HTMLCanvasElement; x0: number; z1: number; w: number; h: number } {
+function raster(f: FieldSample, quantity: 'speed' | 'cp', paint: PanePaint): { canvas: HTMLCanvasElement; x0: number; z1: number; w: number; h: number } {
   const x0 = f.xs[0];
   const x1 = f.xs[f.xs.length - 1];
   const z0 = f.zs[0];
@@ -26,7 +30,10 @@ function raster(f: FieldSample, quantity: 'speed' | 'cp'): { canvas: HTMLCanvasE
   canvas.height = nz;
   const g = canvas.getContext('2d') as CanvasRenderingContext2D;
   const img = g.createImageData(nx, nz);
-  const lut = Array.from({ length: 512 }, (_, i) => (quantity === 'speed' ? speedColor((i / 511) * 2.5) : cpColor(-2 + (i / 511) * 3)));
+  // The table runs a little past both limits, so speeds beyond the scale keep their own colours.
+  const { map, lo, hi } = paint;
+  const [from, to] = quantity === 'speed' ? [lo - (hi - lo) * 0.01, hi + (hi - lo) * 0.01] : [-2, 1];
+  const lut = Array.from({ length: 1024 }, (_, i) => { const v = from + (i / 1023) * (to - from); return quantity === 'speed' ? speedPaint(map, v, lo, hi) : cpColor(v); });
   const locate = (a: Float32Array, n: number, at: (i: number) => number) => {
     const idx = new Int32Array(n);
     const w = new Float32Array(n);
@@ -45,8 +52,8 @@ function raster(f: FieldSample, quantity: 'speed' | 'cp'): { canvas: HTMLCanvasE
       const k = j * N + X.idx[i];
       const a = X.w[i];
       const cp = (f.cp[k] * (1 - a) + f.cp[k + 1] * a) * (1 - b) + (f.cp[k + N] * (1 - a) + f.cp[k + N + 1] * a) * b;
-      const t = quantity === 'speed' ? Math.sqrt(Math.max(0, 1 - cp)) / 2.5 : (cp + 2) / 3;
-      const c = lut[Math.min(511, Math.max(0, Math.round(t * 511)))];
+      const t = ((quantity === 'speed' ? Math.sqrt(Math.max(0, 1 - cp)) : cp) - from) / (to - from);
+      const c = lut[Math.min(1023, Math.max(0, Math.round(t * 1023)))];
       const o = (r * nx + i) * 4;
       img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
     }
@@ -75,8 +82,6 @@ const TAIL = 26;
 
 function tracers(g: CanvasRenderingContext2D, lines: Streamline[], at: (x: number, z: number) => [number, number], clock: number): void {
   g.lineCap = 'round';
-  g.lineWidth = 2;
-  g.strokeStyle = 'rgb(255 255 255 / 0.92)';
   g.beginPath();
   lines.forEach((line, li) => {
     const d = line.data;
@@ -101,20 +106,26 @@ function tracers(g: CanvasRenderingContext2D, lines: Streamline[], at: (x: numbe
       g.lineTo(e[0], e[1]);
     }
   });
+  // A dark edge keeps the tracers readable on the light greens and yellows.
+  g.lineWidth = 3.6;
+  g.strokeStyle = 'rgb(7 16 20 / 0.5)';
+  g.stroke();
+  g.lineWidth = 1.8;
+  g.strokeStyle = '#fff';
   g.stroke();
 }
 
 export function FlowPane(props: {
-  c: CompareCase; other: CompareCase; quantity: 'speed' | 'cp'; view: PaneView; width: number; height: number;
+  c: CompareCase; other: CompareCase; quantity: 'speed' | 'cp'; paint: PanePaint; view: PaneView; width: number; height: number;
   clock: { t: number; listeners: Set<() => void> }; probe: Probe | null; onProbe: (p: Probe | null) => void;
   onView: (v: PaneView) => void;
   /** Replaces the name of this side, for example with a menu. */
   title?: React.ReactNode;
 }) {
-  const { c, other, quantity, view, width, height, clock, probe, onProbe, onView } = props;
+  const { c, other, quantity, paint, view, width, height, clock, probe, onProbe, onView } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ x: number; y: number; v: PaneView } | null>(null);
-  const image = useMemo(() => (c.field ? raster(c.field, quantity) : null), [c.field, quantity]);
+  const image = useMemo(() => (c.field ? raster(c.field, quantity, { map: paint.map, lo: paint.lo, hi: paint.hi }) : null), [c.field, quantity, paint.map, paint.lo, paint.hi]);
   const own = useMemo(() => cutOf(c.doc, c.stationY, c.pose), [c.doc, c.stationY, c.pose]);
   const twin = useMemo(() => cutOf(other.doc, other.stationY, other.pose), [other.doc, other.stationY, other.pose]);
   const at = (x: number, z: number): [number, number] => [width / 2 + (x - view.x) * view.k, height / 2 - (z - view.z) * view.k];
@@ -132,7 +143,7 @@ export function FlowPane(props: {
     g.fillRect(0, 0, width, height);
     if (image) { const [x, y] = at(image.x0, image.z1); g.imageSmoothingQuality = 'high'; g.drawImage(image.canvas, x, y, image.w * view.k, image.h * view.k); }
     if (c.lines) {
-      g.strokeStyle = 'rgb(255 255 255 / 0.26)';
+      g.strokeStyle = quantity === 'speed' ? 'rgb(7 16 20 / 0.2)' : 'rgb(255 255 255 / 0.26)';
       g.lineWidth = 1;
       g.beginPath();
       for (const l of c.lines) for (let i = 0; i < l.data.length; i += 4) { const p = at(l.data[i], l.data[i + 1]); if (i) g.lineTo(p[0], p[1]); else g.moveTo(p[0], p[1]); }
@@ -143,10 +154,10 @@ export function FlowPane(props: {
       g.beginPath();
       for (let i = 0; i < e.contour.length; i += 2) { const p = at(e.contour[i], e.contour[i + 1]); if (i) g.lineTo(p[0], p[1]); else g.moveTo(p[0], p[1]); }
       g.closePath();
-      g.fillStyle = '#ddd8cd';
+      g.fillStyle = quantity === 'speed' ? '#12161a' : '#ddd8cd';
       g.fill();
-      g.strokeStyle = '#0b0d10';
-      g.lineWidth = 1;
+      g.strokeStyle = quantity === 'speed' ? '#f4f1ea' : '#0b0d10';
+      g.lineWidth = quantity === 'speed' ? 1.4 : 1;
       g.stroke();
     }
   };
@@ -227,8 +238,8 @@ export function FlowPane(props: {
       {c.problem && <div className="pane-problem" role="status"><p>No 2D load. {c.problem}</p></div>}
       {!c.problem && !c.result && <p className="pane-load waiting">Solving</p>}
       {mark && cp !== null && (
-        <span className="pane-tip num" style={mark[0] > width - 150 ? { right: width - mark[0] + 12, top: mark[1] + 12 } : { left: mark[0] + 12, top: mark[1] + 12 }}>
-          V/U {Math.sqrt(Math.max(0, 1 - cp)).toFixed(2)}  Cp {fmt(cp, 2)}
+        <span className="pane-tip num" style={mark[0] > width - 220 ? { right: width - mark[0] + 12, top: mark[1] + 12 } : { left: mark[0] + 12, top: mark[1] + 12 }}>
+          {(Math.sqrt(Math.max(0, 1 - cp)) * kmhToMs(c.speedKmh)).toFixed(1)} m/s, V/U {Math.sqrt(Math.max(0, 1 - cp)).toFixed(2)}, Cp {fmt(cp, 2)}
         </span>
       )}
     </div>

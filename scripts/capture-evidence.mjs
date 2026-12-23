@@ -67,6 +67,35 @@ const scenes = {
     await press(page, 'radio', 'Straight');
     await shot(page, '14-high-rotation', 6);
   },
+  async tunnel(page) {
+    await press(page, 'radio', 'Tunnel');
+    await shot(page, '20-tunnel-corner');
+    await press(page, 'radio', 'Straight');
+    await shot(page, '21-tunnel-straight');
+    await press(page, 'button', 'Side');
+    await shot(page, '23-tunnel-side-straight');
+    await press(page, 'radio', 'Corner');
+    await shot(page, '22-tunnel-side-corner');
+    await page.evaluate(() => window.__strata.tunnel.setProbe([330, 716]));
+    await press(page, 'button', 'Open inspector');
+    await shot(page, '24-tunnel-probe');
+    await press(page, 'button', 'Compare modes');
+    await shot(page, '25-compare-locked-scale', 1);
+  },
+  async history(page) {
+    await press(page, 'radio', 'Tunnel');
+    await press(page, 'radio', 'Time history');
+    await page.waitForFunction(() => window.__strata.get().tunnel.run.status !== 'loading');
+    if (await page.evaluate(() => window.__strata.get().tunnel.run.status) !== 'ready') { console.log('No time history is installed. Its images are left out.'); return; }
+    const go = async (i) => { await page.evaluate((k) => window.__strata.tunnel.setFrame(k), i); await settle(page); };
+    await go(24);
+    await shot(page, '26-history-oblique');
+    await press(page, 'button', 'Open inspector');
+    await shot(page, '27-history-record');
+    await press(page, 'button', 'Fold inspector');
+    await press(page, 'button', 'Side');
+    await shot(page, '28-history-side');
+  },
 };
 
 await withServer(async () => {

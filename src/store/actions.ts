@@ -3,6 +3,7 @@ import { get, set, type Mode, type Notice, type PinSlot, type Tool, type ViewNam
 import { installedSeedDocument } from '../model/seed';
 import { clamp, sameY } from '../model/commands';
 import type { AddResult } from '../model/construct';
+import { cutOf } from './derived';
 
 const HISTORY = 200;
 let noticeId = 0;
@@ -63,7 +64,17 @@ export function setMode(mode: Mode): void {
   const s = get();
   if (mode === s.mode) return;
   cancelGesture();
-  set({ mode, isolatedId: null, probe: null, scrub: null, overlay: null, inspectorOpen: mode === 'design' ? s.selectedId !== null || s.tool !== 'shape' : true });
+  set({ mode, isolatedId: null, probe: null, scrub: null, overlay: null, inspectorOpen: mode === 'design' ? s.selectedId !== null || s.tool !== 'shape' : mode !== 'tunnel' });
+  if (mode === 'tunnel') openPlane();
+}
+/** The plane opens at the station in use. If a mount stands there, it moves to the nearest clean cut and says so. */
+function openPlane(): void {
+  const { doc, stationY, pose } = get();
+  if (!doc.assembly.elementOrder.length) return;
+  const { cut } = cutOf(doc, stationY, pose);
+  if (cut.ok || cut.nearestCleanY === null) return;
+  setStation(cut.nearestCleanY);
+  notify(`Y ${stationY} mm runs through hardware. The plane is at the nearest clean cut.`);
 }
 export const setView = (view: ViewName): void => {
   if (get().mode !== 'design') setMode('design');

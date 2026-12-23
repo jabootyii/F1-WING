@@ -5,11 +5,15 @@ import type { EditScope } from '../model/commands';
 import { evaluateAssembly, type EvaluatedAssembly } from '../geometry/evaluate';
 import type { FieldSample, Streamline } from '../solver/field';
 import type { SectionResult } from '../solver/section';
+import type { VelocityField } from '../field/levels';
+import type { RunManifest } from '../field/manifest';
+import type { LoadedRun } from '../field/run';
+import { DEFAULT_SCALE, DEFAULT_STEADY, type SpeedMap, type SpeedScale } from '../field/scale';
 import { RHO_ISA } from '../core/units';
 import type { Project, Version } from '../persistence/projects';
 
 export type { Version };
-export type Mode = 'design' | 'section' | 'compare';
+export type Mode = 'design' | 'section' | 'tunnel' | 'compare';
 /** What direct manipulation does in the design workspace. */
 export type Tool = 'shape' | 'section' | 'span' | 'mechanism';
 export type ViewName = 'top' | 'side' | 'rear' | 'hero';
@@ -30,8 +34,38 @@ export interface SectionState {
   result: SectionResult | null;
   field: FieldSample | null;
   lines: Streamline[] | null;
+  /** Velocity on the grids of the tunnel plane. Refined once more until `planeDone`. */
+  plane: VelocityField | null;
+  planeDone: boolean;
   message: string;
   nearestCleanY: number | null;
+}
+
+/** Where the tunnel plane gets its numbers: the live 2D solution, or a stored time history. */
+export type TunnelSource = 'steady' | 'run';
+export interface RunState {
+  status: 'unknown' | 'searching' | 'absent' | 'found' | 'loading' | 'ready' | 'error';
+  manifest: RunManifest | null;
+  loaded: LoadedRun | null;
+  /** The snapshot on screen, on the grids of the run. */
+  field: VelocityField | null;
+  progress: number;
+  message: string;
+}
+export interface TunnelState {
+  source: TunnelSource;
+  view: 'oblique' | 'side' | 'free';
+  viewNonce: number;
+  map: SpeedMap;
+  /** One scale for each source. Only the person changes them. */
+  scale: Record<TunnelSource, SpeedScale>;
+  probe: [number, number] | null;
+  run: RunState;
+  frame: number;
+  playing: boolean;
+  rate: number;
+  /** Draw the mounts in front of the plane. */
+  mounts: boolean;
 }
 
 export interface Rake { x: number; z: number; height: number; count: number }
@@ -121,6 +155,7 @@ export interface State {
   probe: number | null;
   pins: { A: Pin | null; B: Pin | null };
   compare: CompareState;
+  tunnel: TunnelState;
 
   saveStatus: 'loading' | 'saved' | 'saving' | 'error';
   saveProblem: string;
@@ -128,7 +163,7 @@ export interface State {
   notice: Notice | null;
 }
 
-export const EMPTY_SECTION: SectionState = { status: 'idle', result: null, field: null, lines: null, message: '', nearestCleanY: null };
+export const EMPTY_SECTION: SectionState = { status: 'idle', result: null, field: null, lines: null, plane: null, planeDone: false, message: '', nearestCleanY: null };
 export const DEFAULT_RAKE: Rake = { x: 72, z: 786, height: 190, count: 27 };
 
 export const useStore = create<State>(() => ({
@@ -175,6 +210,10 @@ export const useStore = create<State>(() => ({
     tab: 'modes', quantity: 'speed', status: 'idle', rake: DEFAULT_RAKE,
     cases: null, outdated: false, refs: ['current', 'current'], refPose: 'corner',
   },
+  tunnel: {
+    source: 'steady', view: 'oblique', viewNonce: 0, map: 'speed', scale: { steady: DEFAULT_STEADY, run: DEFAULT_SCALE }, probe: null,
+    run: { status: 'unknown', manifest: null, loaded: null, field: null, progress: 0, message: '' }, frame: 0, playing: false, rate: 1, mounts: false,
+  },
   saveStatus: 'loading',
   saveProblem: '',
   versions: [],
@@ -186,6 +225,8 @@ export const set = useStore.setState;
 
 /** The geometry on screen: the draft during a gesture, otherwise the committed document. */
 export const shownDoc = (s: State): DesignDocument => s.draft ?? s.doc;
+/** The stored run on screen, or null when the stage shows the working design. */
+export const shownRun = (s: State): LoadedRun | null => (s.mode === 'tunnel' && s.tunnel.source === 'run' && s.tunnel.run.status === 'ready' ? s.tunnel.run.loaded : null);
 export const editOptions = (s: Pick<State, 'scope' | 'keepSlots' | 'editY' | 'side'>) => ({ scope: s.scope, keepSlots: s.keepSlots, stationY: s.editY, side: s.side });
 
 const evaluated = new WeakMap<object, EvaluatedAssembly>();

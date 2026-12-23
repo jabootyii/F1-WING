@@ -21,6 +21,7 @@ import { LoadBars } from './Readout';
 import { SpanPanel } from './Span';
 import { MechanismPanel } from './Mechanism';
 import { ComparePanel } from './Compare';
+import { TunnelPanel } from './Tunnel';
 
 /* ------------------------------------------------------------------- scope */
 
@@ -409,6 +410,7 @@ export function Inspector() {
           </>
         )}
         {mode === 'section' && (empty ? <p className="note">There is no wing to cut yet.</p> : <><SectionPanel /><Defects /></>)}
+        {mode === 'tunnel' && (empty ? <p className="note">There is no wing to cut yet.</p> : <TunnelPanel />)}
         {mode === 'compare' && <ComparePanel />}
       </div>
     </aside>

@@ -30,7 +30,7 @@ test.describe('Section', () => {
     await section(app);
     const a = await loads(app);
     await edit(app, 'Flap 2', 'Incidence', 18);
-    await app.waitForFunction((k) => window.__strata.get().section.result.key !== k, a.key);
+    await app.waitForFunction((k) => { const r = window.__strata.get().section.result; return !!r && r.key !== k; }, a.key);
     await solved(app);
     const b = await loads(app);
     for (const e of [0, 1]) {
@@ -41,7 +41,7 @@ test.describe('Section', () => {
     }
     await field(app, 'Incidence').blur();
     await app.keyboard.press('Control+z');
-    await app.waitForFunction((k) => window.__strata.get().section.result.key === k, a.key);
+    await app.waitForFunction((k) => window.__strata.get().section.result?.key === k, a.key);
     await solved(app);
     expect(await loads(app)).toEqual(a);
     expect(await app.evaluate(() => window.__strata.client.stats.cacheHits)).toBeGreaterThan(0);
