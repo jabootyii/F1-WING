@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { installedSeedDocument } from '../src/model/seed';
+import { addFlap, addMainplane, blankDocument } from '../src/model/construct';
 import { evaluateDocument } from '../src/geometry/evaluate';
 import { slotGaps } from '../src/geometry/checks';
-import { composeResult, planSection, solvedFrom, type SectionResult } from '../src/solver/section';
+import { composeResult, doubt, planSection, solvedFrom, type SectionResult } from '../src/solver/section';
 import { solvePanels } from '../src/solver/panel';
 import { sectionLoads, unitLoads } from '../src/solver/loads';
 import { chordFractions, comparisonCsv } from '../src/solver/table';
@@ -85,5 +86,25 @@ describe('Comparison numbers', () => {
     expect(rows.length).toBe(2 * 3 * 128);
     expect(rows.every((l) => l.split(',').length === 8 && !l.includes('NaN'))).toBe(true);
     expect(csv).toMatch(/not a full-car or 3D result/);
+  });
+});
+
+describe('doubtful loads', () => {
+  it('names the element and the direction that weakens its suction peak', () => {
+    const solve = (incidence: number, flaps: number) => {
+      let d = addMainplane(blankDocument(), { x: 210, z: 805, chord: 240, incidence });
+      for (let i = 0; i < flaps; i++) d = addFlap(d).doc;
+      const plan = planSection(evaluateDocument(d), 0, 'corner', 128);
+      if (!plan.ok) throw new Error(plan.reason);
+      const solution = solvePanels(plan.request.elements.map((e) => ({ id: e.elementId, xz: e.contour, lifting: true })));
+      return { r: { elements: plan.request.elements, solution } as unknown as SectionResult, peak: Math.min(...solution.cp) };
+    };
+    const steep = solve(2, 2);
+    expect(doubt(steep.r)).toMatch(/on Mainplane\..*Less incidence/);
+    expect(solve(-2, 2).peak).toBeGreaterThan(steep.peak);
+    const low = solve(-9, 0);
+    expect(doubt(low.r)).toMatch(/on Mainplane\..*More incidence/);
+    expect(solve(-6, 0).peak).toBeGreaterThan(low.peak);
+    expect(doubt(solve(2, 0).r)).toBeNull();
   });
 });

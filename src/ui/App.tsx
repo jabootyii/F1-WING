@@ -37,12 +37,13 @@ const VIEWS: Record<ViewName, { yaw: number; pitch: number; fov: number; label: 
 };
 const params = new URLSearchParams(location.search);
 
-/** Outline points of the visible parts, for framing. */
-function framePoints(id: string | null, mounts = false): Vec3[] {
+/** Outline points of the visible parts, for framing. With `travel` they cover the whole movement, so the view is the same in every position. */
+function framePoints(id: string | null, mounts = false, travel = false): Vec3[] {
   const s = get();
   const ev = evaluatedOf(shownDoc(s));
   const pts: Vec3[] = [];
-  const angle = shownAngle(shownDoc(s), s.pose, s.scrub);
+  const { cornerAngle, straightAngle } = ev.assembly.motion;
+  const angles = travel ? [0, 0.25, 0.5, 0.75, 1].map((k) => cornerAngle + (straightAngle - cornerAngle) * k) : [shownAngle(shownDoc(s), s.pose, s.scrub)];
   if (!ev.assembly.elementOrder.length) return SHEET.map((p) => [...p] as unknown as Vec3);
   for (const p of ev.assembly.parts) {
     if (id ? p.id !== id : p.kind === 'pylon' && !mounts) continue;
@@ -53,8 +54,7 @@ function framePoints(id: string | null, mounts = false): Vec3[] {
         const q = ev.loft(p.id).paramsAt(y);
         for (const [u, side] of [[0, 1], [0.35, 1], [0.35, -1], [1, 1]] as const) {
           const [x, z] = sectionPoint(q, u, side);
-          const [px, pz] = p.movableInboard ? rotatePlanar(ev.assembly.motion, angle, x, z) : [x, z];
-          pts.push([px, y, pz]);
+          for (const angle of p.movableInboard ? angles : [0]) { const [px, pz] = angle ? rotatePlanar(ev.assembly.motion, angle, x, z) : [x, z]; pts.push([px, y, pz]); }
         }
       }
     } else if (p.kind === 'endplate') for (const c of p.outline) pts.push([c.x, p.side * p.innerY, c.z], [c.x, p.side * (p.innerY + p.thickness), c.z]);
@@ -98,8 +98,14 @@ export function App() {
       const { tool, isolatedId, doc } = get();
       const mechanism = tool === 'mechanism';
       const [size, shift]: [[number, number], [number, number]] = !doc.assembly.elementOrder.length ? [[0.8, 0.56], [0, -0.13]]
-        : name === 'hero' ? [heroFraction, [0, 0]] : tool === 'span' ? [[0.8, 0.5], [0, 0]] : mechanism ? [[0.8, 0.68], [0, 0.09]] : [[0.8, 0.7], [0, 0]];
-      vp.moveTo(vp.rig.frame(framePoints(isolatedId, name === 'side' && !mechanism), v, size, shift), ms);
+        : name === 'hero' ? [heroFraction, [0, 0]] : tool === 'span' ? [[0.8, 0.5], [0, 0]] : mechanism ? [[0.8, 0.6], [0, 0.13]] : [[0.8, 0.7], [0, 0]];
+      vp.moveTo(vp.rig.frame(framePoints(isolatedId, name === 'side' && !mechanism, mechanism), v, size, shift), ms);
+    };
+    /** True when part of the travel would run under the readout or out of the side view. */
+    const travelHidden = (): boolean => {
+      const { left, top } = vp.rig.insets;
+      const [w, h] = vp.rig.clear;
+      return framePoints(null, false, true).some((q) => { const [x, y] = vp.project(q); return x < left || x > left + w || y < top + 0.14 * h || y > top + h; });
     };
     const s0 = get();
     vp.rig.insets = insets();
@@ -150,6 +156,7 @@ export function App() {
       }
       if (s.mode === 'section' && s.stationY !== p.stationY) { vp.setCut(s.stationY, 0); vp.rig.state.y = s.stationY; }
       if (s.viewNonce !== p.viewNonce && s.view !== 'free') goView(s.view, 720);
+      else if (s.doc !== p.doc && s.doc.assembly.motion !== p.doc.assembly.motion && s.mode === 'design' && s.tool === 'mechanism' && s.view === 'side' && travelHidden()) goView('side', 420);
       if (s.fitNonce !== p.fitNonce) {
         if (s.mode === 'design') {
           const { yaw, pitch, fov } = vp.rig.state;

@@ -35,5 +35,6 @@ export const settle = (page) => page.waitForFunction(() => {
   const s = a.get();
   const v = a.vp;
   return s.saveStatus !== 'loading' && v.stats.settled && !v.moving_ && v.cutTween === null
-    && (s.mode !== 'section' || s.section.status === 'rejected' || (s.section.status === 'ready' && s.section.field && s.section.lines));
+    && s.section.status !== 'solving' && (s.mode !== 'section' || s.section.status !== 'ready' || (s.section.field && s.section.lines))
+    && (s.mode !== 'compare' || !s.compare || s.compare.cases.every((c) => c.problem || (c.result && c.field && c.lines)));
 }, null, { timeout: 120_000, polling: 100 });

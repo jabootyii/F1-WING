@@ -12,7 +12,8 @@ import { REFERENCE_CHORD_MM, sectionLoads } from '../solver/loads';
 import { chordFractions } from '../solver/table';
 import { FlowPane, type PaneView, type Probe } from './FlowPane';
 import { cpAxis } from './CpPlot';
-import { fmt, minus, percent, signed } from './format';
+import { doubt } from '../solver/section';
+import { fmt, minus, percent, poseName, signed } from './format';
 import { Row, Segmented } from './controls';
 import { TRACER_CLOCK } from '../viewport/plane';
 
@@ -206,6 +207,8 @@ export function ComparePanel() {
   if (A.panels !== B.panels) pairs.push(['Panels', `${A.panels}`, `${B.panels}`]);
   const shape = A.doc === B.doc ? [] : describeDifferences(A.doc, B.doc);
   const spread = A.result && B.result && la && lb ? A.result.spread * Math.abs(la.downforce) + B.result.spread * Math.abs(lb.downforce) : 0;
+  const side = (i: 0 | 1) => (tab === 'modes' ? poseName(cases[i].pose) : tab === 'pins' ? 'AB'[i] : i ? 'Right' : 'Left');
+  const doubts = ([0, 1] as const).flatMap((i) => { const r = cases[i].result; const t = r && cases[i].speedKmh > 0 ? doubt(r) : null; return t ? [`${side(i)}: ${minus(t)}`] : []; });
   const delta = la && lb ? lb.downforce - la.downforce : null;
   const ga = cutOf(A.doc, A.stationY, A.pose);
   const gb = cutOf(B.doc, B.stationY, B.pose);
@@ -224,6 +227,7 @@ export function ComparePanel() {
           </p>
         </>
       ) : <p className="note">{cases.some((c) => c.problem) ? 'A change in load needs a solution on both sides.' : 'Solving both sides'}</p>}
+      {doubts.map((t) => <p key={t} className="pane-doubt" role="note" data-testid="compare-doubt">{t}</p>)}
       <table className="compare-table" data-testid="compare-table">
         <thead><tr><th scope="col">N/m</th><th scope="col"><i className="k-left" />{tab === 'modes' ? 'Corner' : tab === 'pins' ? 'A' : 'Left'}</th><th scope="col"><i className="k-right" />{tab === 'modes' ? 'Straight' : tab === 'pins' ? 'B' : 'Right'}</th><th scope="col">Change</th><th scope="col">%</th></tr></thead>
         <tbody>
@@ -256,7 +260,7 @@ export function ComparePanel() {
           <div className="button-pair">{(['A', 'B'] as const).map((k) => <button key={k} type="button" className="quiet-button" onClick={() => { unpin(k); showCompare('pins'); }}>Clear {k}</button>)}</div>
         </>
       )}
-      <p className="note">Inviscid 2D flow through one cut, seen from two pressure integrals. It gives no drag, no load for the whole wing, and nothing about the time the flaps take to move.</p>
+      <p className="note">Inviscid 2D flow through one cut. It gives no drag, no load for the whole wing, and nothing about the time the flaps take to move.</p>
       <div className="button-pair">
         <button type="button" className="button" disabled={!la || !lb} onClick={exportComparison}>Export CSV</button>
         {tab !== 'modes' && hasMotion(doc.assembly) && <button type="button" className="quiet-button" onClick={compareModes}>Compare modes</button>}

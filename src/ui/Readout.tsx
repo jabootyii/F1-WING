@@ -6,7 +6,7 @@ import { knownResult, resolve } from '../store/effects';
 import { hasMotion, isWingElement, findPart } from '../model/document';
 import { rotateContour } from '../geometry/motion';
 import { centreOfPressure, REFERENCE_CHORD_MM, sectionLoads, type SectionLoads } from '../solver/loads';
-import type { SectionResult } from '../solver/section';
+import { doubt, type SectionResult } from '../solver/section';
 import { Icon, NumberField, Row } from './controls';
 import { ARROW, contourPath, fmt, loadScale, minus, percent, poseName, signed } from './format';
 import { useCamera } from './view';
@@ -48,6 +48,8 @@ export function Readout() {
   const twin = loads && hasMotion(doc.assembly) ? knownResult(s.doc, stationY, other, panels) : null;
   const twinLoads = twin && sectionLoads(twin.unit, { speedKmh, rho });
   const change = twinLoads && loads ? (pose === 'corner' ? percent(loads.downforce, twinLoads.downforce, loads.q, REFERENCE_CHORD_MM) : percent(twinLoads.downforce, loads.downforce, loads.q, REFERENCE_CHORD_MM)) : null;
+  const own = result && speedKmh > 0 ? doubt(result) : null;
+  const doubtful = own ?? (twin && speedKmh > 0 && doubt(twin) ? `${poseName(other)}: ${doubt(twin)}` : null);
   const both = !!twinLoads && !!loads && twinLoads.downforce > 0 && loads.downforce > 0;
   const fallen = section.status === 'rejected' || section.status === 'error';
   const flap = cut.elements[1];
@@ -72,6 +74,7 @@ export function Readout() {
           {twinLoads && <span className="readout-twin">{poseName(other)} <span className="num">{fmt(twinLoads.downforce, 1)} N/m</span>{change !== null && <span className="readout-change">{both ? <><span className="num">{fmt(Math.abs(change), 1)}%</span> {change < 0 ? 'less' : 'more'} in Straight</> : <>Corner to Straight <span className="num">{signed(change, 1)}%</span></>}</span>}</span>}
         </div>
       )}
+      {doubtful && !fallen && <p className="readout-doubt" role="note" data-testid="readout-doubt">{minus(doubtful)}</p>}
       <button type="button" className="readout-more" aria-expanded={open} onClick={() => set({ readoutOpen: !open })}><Icon name={open ? 'up' : 'down'} />{open ? 'Less' : 'Details'}</button>
       {open && (
         <div className="readout-details">

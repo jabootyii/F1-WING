@@ -290,3 +290,19 @@ test('a Gurney blocks the cut and shortening it brings the result back', async (
   await loaded(app);
   expect(await downforce(app)).toBeGreaterThan(1000);
 });
+
+test('a load that attached flow could not produce carries a warning', async ({ app }) => {
+  await loaded(app);
+  await expect(app.getByTestId('readout-doubt')).toHaveCount(0);
+  await app.getByRole('button', { name: 'Mechanism', exact: true }).click();
+  await app.getByRole('button', { name: /^Larger opening/ }).click();
+  await expect(field(app, 'Straight angle')).not.toHaveValue('−10.0', { timeout: 20_000 });
+  await position(app, 'Straight').click();
+  await loaded(app);
+  expect(await downforce(app)).toBeLessThan(0);
+  await expect(app.getByTestId('readout-doubt')).toContainText(/Cp −\d+\.\d on Flap 1.*unreliable/);
+  await app.getByRole('button', { name: 'Compare both endpoints' }).click();
+  await expect(app.getByTestId('compare')).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
+  await expect(app.getByTestId('compare-doubt')).toHaveCount(1);
+  await expect(app.getByTestId('compare-doubt')).toContainText('Straight:');
+});

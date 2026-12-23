@@ -1,0 +1,14 @@
+template,mechanism,hinge_xr,hinge_z,straight_angle_deg,clear,tightest_mm,tightest_at_deg,planes,defects,solids_closed
+single,as supplied,583.0,834.0,-10.0,yes,n/a,n/a,0,0,yes
+rw-01,as supplied,583.0,834.0,-10.0,yes,10.01,0.0,9,0,yes
+rw-01,larger opening,583.0,834.0,-21.5,yes,10.01,0.0,9,0,yes
+rw-01,high rotation,517.0,866.0,-178.0,yes,9.68,-141.0,9,0,yes
+spoon,as supplied,540.0,871.0,-12.0,yes,9.51,0.0,11,0,yes
+spoon,larger opening,540.0,871.0,-30.0,yes,9.51,0.0,11,0,yes
+spoon,high rotation,474.0,909.0,-178.0,yes,9.51,0.0,11,0,yes
+low-drag,as supplied,500.0,842.0,-8.0,yes,9.46,0.0,11,0,yes
+low-drag,larger opening,532.0,810.0,-45.0,yes,9.46,0.0,11,0,yes
+low-drag,high rotation,485.0,862.0,-178.0,yes,9.46,0.0,11,0,yes
+high-downforce,as supplied,554.0,872.0,-14.0,yes,9.72,0.0,11,0,yes
+high-downforce,larger opening,554.0,872.0,-24.5,yes,9.72,0.0,11,0,yes
+high-downforce,high rotation,468.0,921.0,-178.0,yes,9.72,0.0,11,0,yes

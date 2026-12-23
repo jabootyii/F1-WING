@@ -111,5 +111,24 @@ export function composeResult(solved: SolvedSection, req: SectionRequest, doc: D
   };
 }
 
+/**
+ * Screening value, chosen here. A nose suction peak stronger than this is unlikely to stay attached
+ * at this size and speed, and the inviscid method cannot notice. It does not predict stall.
+ */
+export const DOUBTFUL_CP = -7;
+
+/** Why a solved load should not be trusted, or null. */
+export function doubt(r: SectionResult): string | null {
+  const { cp, offsets } = r.solution;
+  let worst = 0;
+  let at = 0;
+  let panel = 0;
+  r.elements.forEach((_, e) => { for (let i = offsets[e]; i < offsets[e + 1]; i++) if (cp[i] < worst) { worst = cp[i]; at = e; panel = i; } });
+  if (worst >= DOUBTFUL_CP) return null;
+  // Contours run from the trailing edge over the upper surface first.
+  const under = panel - offsets[at] >= (offsets[at + 1] - offsets[at]) / 2;
+  return `Suction peak Cp ${worst.toFixed(1)} on ${r.elements[at].label}. Real flow would probably separate there, so treat this load as unreliable. ${under ? 'Less' : 'More'} incidence on that element usually weakens the peak.`;
+}
+
 export const solvedFrom = (key: string, solution: PanelSolution, coarse: SolvedSection['coarse'], ms: number): SolvedSection =>
   ({ key, solution, unit: unitLoads(solution), coarse, ms });

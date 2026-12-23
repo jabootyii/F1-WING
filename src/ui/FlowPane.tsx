@@ -204,7 +204,7 @@ export function FlowPane(props: {
             <g key={g.to} className="gap">
               <path className="gap-arrow" d={`M${a[0]} ${a[1]}L${b[0]} ${b[1]}${tip(a, 1)}${tip(b, -1)}`} />
               {l < 60 && <path className="leader" d={`M${mx} ${my - 4}V${up + 5}`} />}
-              <text x={l < 60 ? mx : mx + 12} y={l < 60 ? up : (a[1] + b[1]) / 2 + 4} textAnchor={l < 60 ? 'middle' : 'start'} data-testid={i === 0 ? `gap-${c.key}` : undefined}>{fmt(g.gap, 1)} mm</text>
+              <text x={l < 44 ? mx : mx + 12} y={l < 44 ? up : (a[1] + b[1]) / 2 + 4} textAnchor={l < 44 ? 'middle' : 'start'} data-testid={i === 0 ? `gap-${c.key}` : undefined}>{fmt(g.gap, 1)} mm</text>
             </g>
           );
         })}
@@ -215,7 +215,7 @@ export function FlowPane(props: {
           const clipped = q[1] > height - 12 ? height - 12 : q[1];
           const d = `M${p[0]} ${p[1]}V${clipped - s * 7}`;
           const head = `M${p[0]} ${clipped}l-5 ${-s * 9}h10z`;
-          return <g className={loads.downforce < 0 ? 'load-arrow lift' : 'load-arrow'} data-mm={Math.abs(arrow.length).toFixed(2)}><path className="halo" d={d} /><path className="halo" d={head} /><path className="shaft" d={d} /><path className="head" d={head} /></g>;
+          return <g className={loads.downforce < 0 ? 'load-arrow lift' : 'load-arrow'} data-mm={Math.abs(arrow.length).toFixed(2)}><path className="halo" d={d} /><path className="halo" d={head} /><path className="shaft" d={d} /><path className="head" d={head} />{clipped !== q[1] && <path className="break" d={`M${p[0] - 6} ${(p[1] + clipped) / 2 + 2}l12 -4M${p[0] - 6} ${(p[1] + clipped) / 2 + 7}l12 -4`} />}</g>;
         })()}
         {mark && <g className="crosshair"><path d={`M${mark[0] - 9} ${mark[1]}h18M${mark[0]} ${mark[1] - 9}v18`} /></g>}
       </svg>

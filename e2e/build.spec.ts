@@ -31,6 +31,9 @@ test.describe('From nothing to a wing', () => {
     await drag(app, a as [number, number], [b[0] - a[0], b[1] - a[1]]);
     await expect(app.getByRole('heading', { name: 'Mainplane' })).toBeVisible();
     await expect(app.getByTestId('section-editor')).toBeVisible();
+    // What was drawn is what was made.
+    expect(Math.abs((await read(app, 'Chord')) - 240)).toBeLessThanOrEqual(1);
+    expect(await read(app, 'Incidence')).toBeCloseTo(2.9, 0);
     await loaded(app);
     const alone = await downforce(app);
     expect(alone).toBeGreaterThan(100);

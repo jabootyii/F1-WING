@@ -16,7 +16,8 @@
     "test:e2e": "playwright test",
     "evidence": "node scripts/capture-evidence.mjs",
     "bench": "node scripts/bench-ui.mjs",
-    "convergence": "vite-node scripts/convergence.ts"
+    "convergence": "vite-node scripts/convergence.ts",
+    "measure": "vite-node scripts/measure.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

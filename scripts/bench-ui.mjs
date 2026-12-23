@@ -76,7 +76,7 @@ await withServer(async () => {
 
   lap('rebuild');
   await page.evaluate(() => window.__strata.set({ selectedId: null, playing: false }));
-  await page.getByRole('button', { name: 'Solve section' }).click(); await page.waitForTimeout(200); await settle(page);
+  await page.getByRole('radio', { name: 'Section', exact: true }).click(); await page.waitForTimeout(200); await settle(page);
   const solver = { solve: [], field: [], lines: [], total: [] };
   for (let i = 0; i < 6; i++) {
     const r = await page.evaluate(async (k) => {
@@ -85,7 +85,7 @@ await withServer(async () => {
       for (const s of doc.assembly.parts.find((p) => p.id === 'flap-2').stations) s.v.incidence = 13 + (k + 1) * 0.31;
       const t0 = performance.now();
       a.commit(doc);
-      await new Promise((done) => { const w = () => { const s = a.get().section; if (s.status === 'ready' && s.field && s.lines) done(); else setTimeout(w, 2); }; setTimeout(w, 0); });
+      await new Promise((done) => { const w = () => { const s = a.get().section; if (s.status === 'ready' && s.result.manifest.designHash === a.evaluatedOf(doc).designHash && s.field && s.lines) done(); else setTimeout(w, 2); }; setTimeout(w, 0); });
       return { total: performance.now() - t0, ...a.client.stats };
     }, i);
     solver.solve.push(r.lastSolveMs); solver.field.push(r.lastFieldMs); solver.lines.push(r.lastLinesMs); solver.total.push(r.total);
@@ -94,6 +94,19 @@ await withServer(async () => {
   await page.getByRole('radio', { name: 'Design', exact: true }).click(); await page.waitForTimeout(200); await settle(page);
 
   lap('solver');
+  // Position switch in Design, from the click to the new load on screen. The first Straight solve is new, later ones come from the cache.
+  const toggle = [];
+  for (const name of ['Straight', 'Corner', 'Straight', 'Corner']) {
+    toggle.push(await page.evaluate((n) => new Promise((done) => {
+      const a = window.__strata;
+      const t = performance.now();
+      [...document.querySelectorAll('[role=radio]')].find((b) => b.textContent === n).click();
+      const look = () => { const q = a.get().section; if (q.status === 'ready' && q.result.manifest.pose === n.toLowerCase() && document.querySelector('[data-testid=section-downforce]')) done(Math.round(performance.now() - t)); else setTimeout(look, 4); };
+      look();
+    }), name));
+    await settle(page);
+  }
+  out.modeSwitchToLoadMs = { firstStraight: toggle[0], cached: toggle.slice(1) };
   const edits = (n) => page.evaluate(async (count) => {
     const a = window.__strata;
     for (let i = 0; i < count; i++) {
