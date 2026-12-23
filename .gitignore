@@ -1,0 +1,11 @@
+node_modules
+dist
+*.log
+.DS_Store
+test-results
+playwright-report
+.vite
+# large solver artefacts never enter Git (Stage 03+)
+runs/
+*.stl
+*.foam

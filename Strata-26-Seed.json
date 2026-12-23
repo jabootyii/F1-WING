@@ -1,0 +1,43 @@
+{
+  "schema": "strata.reference-wing.v1",
+  "name": "RW-01 / Baseline",
+  "purpose": "Original geometric starting fixture and regression data. No measured aerodynamic results or FIA approval.",
+  "units": {"length":"mm","angles":"deg","ratios":"dimensionless"},
+  "frame": {"x":"XR positive aft from rear axle","y":"positive to driver right","z":"up from legality reference plane"},
+  "section": {
+    "parameter":"0 <= u <= 1",
+    "sampling":"u = (1 - cos(pi * i / N)) / 2 for i = 0..N",
+    "camber":"-4 * m * c * u * (1-u)",
+    "halfThickness":"5 * t * c * (0.2969 * sqrt(u) - 0.1260 * u - 0.3516 * u^2 + 0.2843 * u^3 - 0.1036 * u^4)",
+    "local":"a = c*u, b = camber +/- halfThickness",
+    "cornerPlacement":"XR = x0 + a*cos(theta) - b*sin(theta), Z = z0 + rise(Y) + a*sin(theta) + b*cos(theta)",
+    "sign":"theta increases when the trailing edge rises. Convert degrees once. Equations are documentation, never executable input.",
+    "halfSpan":575,
+    "riseAtTip":48,
+    "rise":"riseAtTip * (Y / halfSpan)^2",
+    "note":"Untrimmed profiles. Trim against the independently modeled endplates and moving cuts. Freeze the raw geometry for regression."
+  },
+  "profiles":[
+    {"id":"main","x0":185,"z0":757,"c":248,"m":0.020,"t":0.095,"theta":1,"movableInboard":false},
+    {"id":"flap-1","x0":422.962228,"z0":775.196930,"c":115,"m":0.035,"t":0.090,"theta":7,"movableInboard":true},
+    {"id":"flap-2","x0":527.105036,"z0":800.994321,"c":88,"m":0.030,"t":0.085,"theta":13,"movableInboard":true}
+  ],
+  "motion":{
+    "axisXR":583,"axisZ":834,"axisDirection":[0,1,0],
+    "movableToAbsY":531,"fixedFromAbsY":534,
+    "cornerAngleInXZ":0,"straightAngleInXZ":-10,"durationMs":350,
+    "mapping":"Rotate in the XR,Z plane around the fixed pivot after applying span rise. Positive planar angle takes +XR toward +Z. This is the negative of a right-handed 3D rotation about +Y.",
+    "cut":"Use the 3 mm band for modeled moving clearance. Check full travel against fixed surfaces and any hardware."
+  },
+  "referenceEnvelopeCornerOnly":{
+    "source":"FIA 2026 Section C Issue 21, Rear Wing Profiles Reference Volume, paragraph 30",
+    "xrRange":[165,630],"maxAbsY":575,"maxZ":880,
+    "minZ":"max(725, 725 + (abs(Y)-150)*60/425)"
+  },
+  "regression":{
+    "scope":"Before trimming. Corner Mode, section at Y=0, cosine sampling with N=512 per side. Section gaps are point-sample estimates, not a 3D spherical gauge.",
+    "trailingEdgesXRZ":[[432.962228,761.328197],[537.105036,789.211904],[612.849602,820.790014]],
+    "adjacentGaps":[10,10],
+    "tolerance":0.02
+  }
+}
