@@ -148,18 +148,25 @@ test.describe('Design', () => {
   test('Corner and Straight run on a clock of at most 400 ms and return exactly', async ({ app }) => {
     await clickSurface(app, 'flap-2', 250);
     await expect(app.getByTestId('readout-gap')).toHaveText('10.0 mm');
-    const travel = await app.evaluate(() => new Promise<number>((done) => {
+    const travel = await app.evaluate(() => new Promise<{ between: number[]; angles: number[]; end: number }>((done) => {
       const { vp, set, get } = window.__strata;
-      const t0 = performance.now();
-      set({ pose: 'straight' });
       const target = get().doc.assembly.motion.straightAngle;
-      const wait = () => (vp.poseAngle === target ? done(performance.now() - t0) : requestAnimationFrame(wait));
-      wait();
+      const move = vp.setAngle.bind(vp);
+      const between: number[] = [];
+      const angles: number[] = [];
+      const t0 = performance.now();
+      vp.setAngle = (a: number) => {
+        move(a);
+        const t = performance.now() - t0;
+        if (a === target) { delete vp.setAngle; done({ between, angles, end: t }); } else { between.push(t); angles.push(a); }
+      };
+      set({ pose: 'straight' });
     }));
-    console.log('Corner to Straight', travel.toFixed(0), 'ms');
+    console.log('Corner to Straight', travel.end.toFixed(0), 'ms on screen');
     expect(await app.evaluate(() => window.__strata.get().doc.assembly.motion.durationMs)).toBeLessThanOrEqual(400);
-    // Wall time adds up to two slow software frames to the 350 ms clock.
-    expect(travel).toBeLessThan(650);
+    // The movement follows the clock, not the frame count: no position short of the end is drawn after 400 ms, however slow the frames are.
+    expect(Math.max(0, ...travel.between)).toBeLessThan(400);
+    expect([...travel.angles].sort((a, b) => b - a)).toEqual(travel.angles);
     await expect(app.getByTestId('readout-gap')).toHaveText('34.2 mm');
     // The slot between the two moving flaps is the same in both positions.
     await expect(field(app, 'Gap')).toHaveValue('10.00');

@@ -91,19 +91,55 @@ From `evidence/travel.csv`. Every travel is clear, and every design has closed s
 | 01 · Frame rate on a real GPU | **Not measured**, no GPU here | |
 | Limits checked against the FIA text | **Blocked**, document unreachable from here | |
 
-Numbered images are in `docs/evidence`.
+Numbered images are in `docs/evidence`. `01` sets the original build beside this one at the same operating point.
 
 ## Defects found and fixed in this revision
 
-@@DEFECTS@@
+From Stage 01:
+
+- Design showed no load, and Section rescaled its pressure axis and load bars per result, which hid the difference between the positions.
+- Refusals from the solver named parts by internal id. They now use the names on screen and say what to do.
+
+Introduced while building Stage 02 and caught before this handoff:
+
+- The load arrow's overlay covered the model and swallowed clicks and orbit drags. The browser suite found it.
+- The first drawn mainplane was not selected, so its editor opened on nothing.
+- Fast strokes lost points while sketching a curve or drawing the first chord.
+- Smoothing a station could leave a curvature jump at its neighbours.
+- With High rotation the flaps swung behind the readout. The side view now frames the whole travel, and stays fixed between the positions.
+- Results that attached flow could not produce were shown without a caution. They now carry one, with the direction of incidence that helps.
 
 ## Test results
 
-@@TESTS@@
+| Suite | Command | Result |
+|---|---|---|
+| Unit, geometry, solver, storage | `npm test` | 122 of 122 passed, 33 s |
+| Browser, real pointer and keyboard | `npm run test:e2e` | 50 of 50 passed, run file by file, about 3.5 min |
+| Types and build | `npm run build` | no errors |
+
+The 59 Stage 01 unit tests are unchanged and pass. The 26 Stage 01 browser tests pass after their labels were updated for the new interface. One of them had timed the animation by wall clock, which depended on software frame rate, and now checks the clock itself. Layouts were checked at 1440×900, 1280×800 and 1024×700. The meshes were also looked at as wireframes: regular grids, no folds or gaps. The flat endplate faces use long thin triangles, which a mesher has to rebuild.
 
 ## Measurements
 
-@@BENCH@@
+`npm run bench`, 1440×900 at 1×, Intel Xeon 2.10 GHz, SwiftShader. Raw data: `docs/evidence/bench.json`. The Stage 01 build was measured again straight afterwards on the same machine, because the machine was slower than on the day of the first report. Sample counts are small, so read the differences as noise unless they are large.
+
+| | Median now | p95 now | Stage 01 median, same day | Samples |
+|---|---|---|---|---|
+| Frame while orbiting | 167 ms | 233 ms | 200 ms | 30 |
+| Frame while dragging a handle | 367 ms | 500 ms | 467 ms | 37 |
+| Geometry rebuild during a drag | 22.8 ms | 31.7 ms | 31.0 ms | 14 |
+| Full-quality geometry rebuild | 71.0 ms | 82.5 ms | 77.4 ms | 6 |
+| Coupled solve, 576 panels | 180 ms | 269 ms | 245 ms | 6 |
+| Streamlines | 260 ms | 289 ms | 293 ms | 6 |
+| Cp field | 546 ms | 669 ms | 665 ms | 6 |
+| Edit to complete flow picture | 2.42 s | 2.71 s | 2.81 s | 6 |
+
+- Position switch in Design, from the click to the new load on screen: 639 ms for the first Straight solve, about 377 ms when the result is already known.
+- Idle for 4 s: 0 frames drawn, 0.03 % main-thread load.
+- Memory over 40 edits: 9.2 → 9.3 MB of script heap, 23 geometries before and after.
+- The movement between the positions follows a 350 ms clock. No position short of the end is drawn after 400 ms, but slow software frames can show the end later.
+
+These frame rates are low because there is no GPU here. They say nothing about one. To measure one, run `STRATA_GPU=1 npm run bench` on a desktop; that mode has not been exercised.
 
 ## Known limits
 
