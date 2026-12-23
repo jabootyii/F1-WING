@@ -13,19 +13,28 @@ export function roundedOutline(corners: readonly Corner[], d: number, arcSegment
     const l = Math.hypot(e.x - c.x, e.z - c.z);
     return { x: (e.x - c.x) / l, z: (e.z - c.z) / l, l };
   });
-  const arcs = corners.map((c, i) => {
+  const bend = corners.map((_, i) => {
     const d0 = dir[(i + n - 1) % n];
     const d1 = dir[i];
-    const cross = d0.x * d1.z - d0.z * d1.x;
-    const dot = d0.x * d1.x + d0.z * d1.z;
-    const turn = Math.atan2(cross, dot);
-    const s = turn >= 0 ? 1 : -1;
-    const half = Math.tan(Math.abs(turn) / 2);
+    const turn = Math.atan2(d0.x * d1.z - d0.z * d1.x, d0.x * d1.x + d0.z * d1.z);
+    return { turn, s: turn >= 0 ? 1 : -1, half: Math.tan(Math.abs(turn) / 2) };
+  });
+  // Neighbouring arcs share an edge. Where they would overlap at this inset, both radii shrink to fit.
+  const want = corners.map((c, i) => (bend[i].s > 0 ? Math.max(c.r - d, 0) : c.r + d));
+  const fit = corners.map((_, i) => {
+    const j = (i + 1) % n;
+    const room = dir[i].l - d * (bend[i].s * bend[i].half + bend[j].s * bend[j].half);
+    const need = want[i] * bend[i].half + want[j] * bend[j].half;
+    return need > room ? Math.max(0, room / need) * 0.999 : 1;
+  });
+  const arcs = corners.map((c, i) => {
+    const d0 = dir[(i + n - 1) % n];
+    const { turn, s, half } = bend[i];
     // Inset corner: move along both inward normals.
     const k = (d * half) * s;
     const px = c.x - d0.z * d - d0.x * k;
     const pz = c.z + d0.x * d - d0.z * k;
-    const r = s > 0 ? Math.max(c.r - d, 0) : c.r + d;
+    const r = want[i] * Math.min(fit[i], fit[(i + n - 1) % n]);
     const sx = px - d0.x * r * half;
     const sz = pz - d0.z * r * half;
     const cx = sx - d0.z * r * s;

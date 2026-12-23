@@ -22,3 +22,36 @@ export function pressureCsv(r: SectionResult, flow: { speedKmh: number; rho: num
   });
   return `${[...head, ...rows].join('\n')}\n`;
 }
+
+/** Position of every panel along its own element's chord line: 0 at the nose, 1 at the trailing edge. */
+export function chordFractions(r: SectionResult): Float64Array {
+  const s = r.solution;
+  const out = new Float64Array(s.n);
+  r.elements.forEach((e, k) => {
+    const a = s.offsets[k];
+    const b = s.offsets[k + 1];
+    // Contours run from the trailing edge over the upper surface to the nose and back.
+    const mid = (b - a) / 2;
+    const [tx, tz, nx, nz] = [e.contour[0], e.contour[1], e.contour[mid * 2], e.contour[mid * 2 + 1]];
+    const l2 = (tx - nx) ** 2 + (tz - nz) ** 2;
+    for (let p = a; p < b; p++) out[p] = ((s.xc[p] - nx) * (tx - nx) + (s.zc[p] - nz) * (tz - nz)) / l2;
+  });
+  return out;
+}
+
+/** Both sides of a comparison in one table, over each element's own chord. */
+export function comparisonCsv(cases: { label: string; result: SectionResult; speedKmh: number; rho: number }[]): string {
+  const head = cases.flatMap((c) => {
+    const m = c.result.manifest;
+    return [`# ${c.label}: pose ${m.pose}, station Y ${m.stationY} mm, ${c.speedKmh} km/h, ${c.rho} kg/m3, ${m.panelsPerContour} panels per contour, design ${m.designHash}`];
+  });
+  const rows = cases.flatMap((c) => {
+    const s = c.result.solution;
+    const u = chordFractions(c.result);
+    return c.result.elements.flatMap((e, k) => Array.from({ length: s.offsets[k + 1] - s.offsets[k] }, (_, j) => {
+      const p = s.offsets[k] + j;
+      return [`"${c.label.replace(/"/g, "'")}"`, e.elementId, j < (s.offsets[k + 1] - s.offsets[k]) / 2 ? 'upper' : 'lower', u[p].toFixed(6), s.xc[p].toFixed(4), s.zc[p].toFixed(4), s.cp[p].toFixed(6), Math.abs(s.vt[p]).toFixed(6)].join(',');
+    }));
+  });
+  return `${['# inviscid 2D section comparison, not a full-car or 3D result', ...head, 'case,element,surface,x_over_c,xr_mm,z_mm,cp,surface_speed_ratio', ...rows].join('\n')}\n`;
+}

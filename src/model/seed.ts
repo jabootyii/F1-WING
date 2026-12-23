@@ -33,7 +33,7 @@ function elementFromSeed(p: SeedProfile, halfSpan: number): WingElementPart {
     id: `${p.id}.${k}`, y: y as number, v: { ...v }, m: zero(),
   }));
   return {
-    id: p.id, kind: 'wing-element', name: LABELS[p.id] ?? p.id, role: p.id === 'main' ? 'mainplane' : 'flap',
+    id: p.id, kind: 'wing-element', name: LABELS[p.id] ?? p.id, role: p.id === 'main' ? 'mainplane' : 'flap', section: 'analytic',
     origin: { x: p.x0, z: p.z0 }, stations, movableInboard: p.movableInboard,
   };
 }
@@ -48,7 +48,7 @@ export function rawSeedDocument(seed: Seed = SEED): DesignDocument {
     derivedFrom: { name: seed.name, schema: seed.schema, checksum: SEED_CHECKSUM },
     notes: 'Untrimmed regression geometry.',
     assembly: {
-      id: 'rear-wing', kind: 'rear-wing', frame: { x: 0, y: 0, z: 0 }, halfSpan: h,
+      id: 'rear-wing', kind: 'rear-wing', frame: { x: 0, y: 0, z: 0 }, halfSpan: h, linked: true,
       spine: {
         tipRise: seed.section.riseAtTip,
         stations: [
@@ -63,7 +63,7 @@ export function rawSeedDocument(seed: Seed = SEED): DesignDocument {
         axisX: seed.motion.axisXR, axisZ: seed.motion.axisZ,
         movableToAbsY: seed.motion.movableToAbsY, fixedFromAbsY: seed.motion.fixedFromAbsY,
         cornerAngle: seed.motion.cornerAngleInXZ, straightAngle: seed.motion.straightAngleInXZ,
-        durationMs: seed.motion.durationMs,
+        durationMs: seed.motion.durationMs, preset: 'seed',
       },
     },
   };
@@ -80,7 +80,7 @@ const ENDPLATE_OUTLINE: Omit<OutlineCorner, 'id'>[] = [
   { x: 178, z: 838, r: 30 },
 ];
 
-const PYLON_PATH: PylonPart['path'] = [
+export const PYLON_PATH: PylonPart['path'] = [
   { x: 292, z: 506, w: 66, t: 11 },
   { x: 246, z: 574, w: 53, t: 9.5 },
   { x: 187, z: 646, w: 44, t: 8.5 },
@@ -101,7 +101,7 @@ export function installedSeedDocument(seed: Seed = SEED): DesignDocument {
   const doc = rawSeedDocument(seed);
   const endplate = (side: -1 | 1): EndplatePart => ({
     id: side < 0 ? 'endplate-l' : 'endplate-r', kind: 'endplate', name: side < 0 ? 'Left endplate' : 'Right endplate',
-    side, innerY: 566, thickness: 7.5, edgeThickness: 2.4, taperWidth: 26,
+    side, innerY: 566, thickness: 7.5, edgeThickness: 2.4, taperWidth: 26, tilt: 0, edge: 'round',
     outline: ENDPLATE_OUTLINE.map((c, i) => ({ id: `c${i}`, ...c })),
   });
   const pylon = (side: -1 | 1): PylonPart => ({

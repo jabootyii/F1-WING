@@ -1,20 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { BRAND } from '../config/brand';
 import { Viewport } from '../viewport/Viewport';
-import { evaluatedOf, get, set, shownDoc, useStore, type Mode, type ViewName } from '../store/store';
-import { cancelGesture, commit, fit, isolate, notify, pin, redo, select, setMode, setPose, setView, undo } from '../store/actions';
-import { client, deleteVersion, exportDesign, importDesign, saveVersion } from '../store/effects';
+import { evaluatedOf, get, set, shownDoc, useStore, type Mode, type State, type Tool as ToolName, type ViewName } from '../store/store';
+import * as actions from '../store/actions';
+import { cancelGesture, commit, fit, isolate, redo, select, setMode, setPose, setTool, setView, undo } from '../store/actions';
+import { client } from '../store/effects';
+import { flush as flushSave, importDesign, retrySave, saveVersion } from '../store/projects';
+import { compareModes, compareRevisions, showCompare } from '../store/compare';
+import { exportAnalysis, exportDesign, exportGlb } from '../store/files';
+import { hasMotion } from '../model/document';
 import { rename } from '../model/commands';
-import { poseAngle, rotatePlanar } from '../geometry/motion';
+import { rotatePlanar } from '../geometry/motion';
 import { sectionPoint } from '../geometry/section';
 import type { Vec3 } from '../core/frames';
 import type { CameraState } from '../viewport/rig';
 import { HandlesOverlay } from './HandlesOverlay';
 import { PLOT_HEIGHT, SectionStage } from './SectionStage';
+import { EDITOR_HEIGHT, SectionEditor } from './SectionEditor';
+import { DOCK_HEIGHT, MechanismDock, MechanismOverlay, shownAngle } from './Mechanism';
+import { SpanOverlay } from './Span';
+import { BlankSheet, SHEET } from './Blank';
+import { CompareStage } from './Compare';
+import { MyDesigns, NewWing } from './Projects';
+import { PartsMenu } from './PartsMenu';
+import { DefectMarks, Hints } from './Hints';
+import { LoadArrow, Readout } from './Readout';
 import { Inspector } from './Inspector';
 import { Icon, Segmented } from './controls';
-import { cameraMoved, view } from './view';
-import { loadDocument } from '../store/actions';
+import { cameraMoved, useCamera, view } from './view';
 
 const VIEWS: Record<ViewName, { yaw: number; pitch: number; fov: number; label: string }> = {
   top: { yaw: 0, pitch: 89.9, fov: 4, label: 'Top' },
@@ -29,7 +42,8 @@ function framePoints(id: string | null, mounts = false): Vec3[] {
   const s = get();
   const ev = evaluatedOf(shownDoc(s));
   const pts: Vec3[] = [];
-  const angle = poseAngle(ev.assembly.motion, s.pose);
+  const angle = shownAngle(shownDoc(s), s.pose, s.scrub);
+  if (!ev.assembly.elementOrder.length) return SHEET.map((p) => [...p] as unknown as Vec3);
   for (const p of ev.assembly.parts) {
     if (id ? p.id !== id : p.kind === 'pylon' && !mounts) continue;
     if (p.kind === 'wing-element') {
@@ -64,7 +78,6 @@ export function App() {
   const [failure, setFailure] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const mode = useStore((s) => s.mode);
-  const inspectorOpen = useStore((s) => s.inspectorOpen);
 
   useEffect(() => {
     let vp: Viewport;
@@ -78,20 +91,20 @@ export function App() {
       if (double) isolate(id && get().isolatedId !== id && get().mode === 'design' ? id : null);
       else select(id);
     };
-    const insets = () => {
-      const s = get();
-      const narrow = innerWidth < 1100;
-      return { left: s.toolsOpen ? 44 : 0, right: s.inspectorOpen ? (narrow ? 264 : 296) : 0, top: 0, bottom: s.mode === 'design' ? 0 : PLOT_HEIGHT };
-    };
+    const insets = () => insetsOf(get());
     const heroFraction: [number, number] = [0.79, 0.74];
     const goView = (name: ViewName, ms: number) => {
       const v = VIEWS[name];
-      vp.moveTo(vp.rig.frame(framePoints(get().isolatedId, name === 'side'), v, name === 'hero' ? heroFraction : [0.8, 0.7]), ms);
+      const { tool, isolatedId, doc } = get();
+      const mechanism = tool === 'mechanism';
+      const [size, shift]: [[number, number], [number, number]] = !doc.assembly.elementOrder.length ? [[0.8, 0.56], [0, -0.13]]
+        : name === 'hero' ? [heroFraction, [0, 0]] : tool === 'span' ? [[0.8, 0.5], [0, 0]] : mechanism ? [[0.8, 0.68], [0, 0.09]] : [[0.8, 0.7], [0, 0]];
+      vp.moveTo(vp.rig.frame(framePoints(isolatedId, name === 'side' && !mechanism), v, size, shift), ms);
     };
     const s0 = get();
     vp.rig.insets = insets();
     vp.setGeometry(evaluatedOf(s0.doc), 'render');
-    vp.setPose(poseAngle(s0.doc.assembly.motion, s0.pose), 0);
+    vp.setPose(shownAngle(s0.doc, s0.pose, s0.scrub), 0);
     vp.quiet = s0.quiet;
     goView('hero', 0);
     cameraMoved();
@@ -103,29 +116,34 @@ export function App() {
     const flush = () => {
       geometryFrame = 0;
       if (!queued) return;
-      vp.setGeometry(evaluatedOf(shownDoc(get())), queued);
+      const s = get();
+      vp.setGeometry(evaluatedOf(shownDoc(s)), queued);
       queued = null;
+      // A changed hinge or endpoint takes effect together with the shape it belongs to.
+      vp.setPose(shownAngle(shownDoc(s), s.pose, s.scrub), 0);
     };
     const off = useStore.subscribe((s, p) => {
       if (shownDoc(s).assembly !== shownDoc(p).assembly || (s.draft === null && p.draft !== null)) {
         queued = s.draft && s.draft !== s.doc ? 'drag' : 'render';
         if (!geometryFrame) geometryFrame = requestAnimationFrame(flush);
       }
-      if (s.pose !== p.pose) vp.setPose(poseAngle(s.doc.assembly.motion, s.pose), s.doc.assembly.motion.durationMs);
+      if (!geometryFrame && (s.pose !== p.pose || s.scrub !== p.scrub)) vp.setPose(shownAngle(shownDoc(s), s.pose, s.scrub), s.scrub === null && p.scrub === null ? s.doc.assembly.motion.durationMs : 0);
+      if (s.tool !== p.tool || s.mode !== p.mode) vp.setSeeThrough(s.mode === 'design' && s.tool === 'mechanism');
       if (s.selectedId !== p.selectedId) vp.setSelection(s.selectedId);
       if (s.isolatedId !== p.isolatedId) vp.setIsolated(s.isolatedId);
       if (s.guide !== p.guide) vp.setGuide(s.guide);
       if (s.quiet !== p.quiet) { vp.quiet = s.quiet; vp.touch(); }
       if (s.playing !== p.playing) { vp.playing = s.playing; vp.invalidate(); }
-      if (s.mode !== p.mode || s.inspectorOpen !== p.inspectorOpen || s.toolsOpen !== p.toolsOpen) {
-        const planar = s.mode !== 'design';
-        if (s.mode !== p.mode) {
+      if (s.mode !== p.mode || s.inspectorOpen !== p.inspectorOpen || s.toolsOpen !== p.toolsOpen || s.tool !== p.tool) {
+        // Compare draws its own two panes, so the model behind them keeps the camera it had.
+        const planar = s.mode === 'section';
+        if (s.mode !== p.mode && s.mode !== 'compare') {
           vp.planar = planar;
           vp.rig.insets = insets();
-          vp.setCut(planar ? (s.mode === 'compare' ? 700 : s.stationY) : null, 720);
-          if (planar) vp.moveTo(sectionFrame(vp, s.mode === 'compare' ? (s.pins.A ?? s.pins.B)?.result.manifest.stationY ?? 0 : s.stationY), p.mode === 'design' ? 820 : 0);
-          else if (s.viewNonce === p.viewNonce) goView('hero', 820);
-        } else {
+          vp.setCut(planar ? s.stationY : null, 720);
+          if (planar) vp.moveTo(sectionFrame(vp, s.stationY), p.mode === 'design' ? 820 : 0);
+          else if (s.viewNonce === p.viewNonce) goView(s.view === 'free' ? 'hero' : s.view, 820);
+        } else if (s.mode !== 'compare') {
           vp.setInsets(insets());
           if (planar) vp.moveTo(sectionFrame(vp, vp.rig.state.y), 260);
         }
@@ -144,7 +162,7 @@ export function App() {
       if (visible !== was || s.section.field !== p.section.field || s.section.lines !== p.section.lines)
         vp.setFlow(visible ? s.section.field : null, visible ? s.section.lines : null, s.stationY);
     });
-    if (params.has('instrument')) (window as unknown as { __strata: unknown }).__strata = { vp, get, set, client, evaluatedOf, commit, setMode, loadDocument };
+    if (params.has('instrument')) (window as unknown as { __strata: unknown }).__strata = { vp, get, set, client, evaluatedOf, ...actions };
     return () => { off(); cancelAnimationFrame(geometryFrame); vp.dispose(); view.vp = null; };
   }, []);
 
@@ -158,23 +176,28 @@ export function App() {
       const cmd = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
       if (cmd && k === 's') { e.preventDefault(); void saveVersion(); return; }
+      if (get().overlay) { if (e.key === 'Escape') set({ overlay: null }); return; }
       if (typing) return;
       if (cmd && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if (cmd && k === 'y') { e.preventDefault(); redo(); return; }
       if (cmd || e.altKey) return;
       if (k === 'f') { e.preventDefault(); fit(); }
       else if (k >= '1' && k <= '4') { e.preventDefault(); setView((['top', 'side', 'rear', 'hero'] as const)[Number(k) - 1]); }
-      else if (e.key === ' ' && get().mode === 'section') {
+      else if (e.key === ' ' && get().mode !== 'design') {
         // A button reached with the keyboard keeps Space for itself. One left focused by a click does not.
         if (t instanceof HTMLButtonElement) { if (!byPointer) return; t.blur(); }
         e.preventDefault();
         set({ playing: !get().playing });
       }
-      else if (e.key === 'Escape') { const s = get(); if (s.draft) cancelGesture(); else if (s.isolatedId) isolate(null); else select(null); }
+      else if (e.key === 'Escape') { const s = get(); if (s.draft) cancelGesture(); else if (s.sketch) set({ sketch: false }); else if (s.isolatedId) isolate(null); else select(null); }
     };
+    // The last second of work is written when the tab is hidden or closed.
+    const onHide = () => { if (document.visibilityState === 'hidden') void flushSave(); };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
     window.addEventListener('keydown', onKey);
     window.addEventListener('pointerdown', onPointer, true);
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('pointerdown', onPointer, true); };
+    return () => { document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', onHide); window.removeEventListener('keydown', onKey); window.removeEventListener('pointerdown', onPointer, true); };
   }, []);
 
   return (
@@ -185,43 +208,73 @@ export function App() {
       <main className="stage">
         <canvas ref={canvas} aria-label="Rear wing model" />
         {failure && <div className="stage-message full"><div><p>This browser could not start WebGL 2. {failure}</p></div></div>}
-        {ready && mode !== 'design' && <SectionStage />}
-        {ready && <HandlesOverlay />}
-        <ToolStrip />
-        {inspectorOpen && <Inspector />}
-        <Hint />
+        {ready && <Workspace />}
       </main>
       <BottomStrip />
     </div>
   );
 }
 
-function Hint() {
-  const show = useStore((s) => s.mode === 'design' && !s.selectedId && s.past.length === 0 && !s.inspectorOpen);
-  return show ? <p className="hint">Click a surface to shape it</p> : null;
+/** Space the docked panels take from the stage. */
+function insetsOf(s: State) {
+  const bottom = s.mode === 'section' ? PLOT_HEIGHT : !s.doc.assembly.elementOrder.length ? 0 : s.tool === 'section' ? EDITOR_HEIGHT : s.tool === 'mechanism' && hasMotion(s.doc.assembly) ? DOCK_HEIGHT : 0;
+  return { left: s.toolsOpen ? 44 : 0, right: s.inspectorOpen ? (innerWidth < 1100 ? 264 : 296) : 0, top: 0, bottom };
+}
+
+/** Everything drawn over the model. */
+function Workspace() {
+  useCamera();
+  const { mode, tool, overlay, inspectorOpen } = useStore((s) => s);
+  const blank = useStore((s) => s.doc.assembly.elementOrder.length === 0);
+  const inset = useStore((s) => insetsOf(s).right);
+  const left = useStore((s) => insetsOf(s).left);
+  const design = mode === 'design' && !overlay;
+  return (
+    <>
+      {mode === 'section' && (blank ? <div className="stage-message full"><div><p>There is no wing to cut yet.</p><button type="button" className="button" onClick={() => setMode('design')}>Back to Design</button></div></div> : <SectionStage />)}
+      {design && blank && <BlankSheet />}
+      {mode !== 'compare' && <LoadArrow />}
+      {design && tool === 'mechanism' && <MechanismOverlay />}
+      <HandlesOverlay />
+      {design && <><SpanOverlay /><DefectMarks /></>}
+      {mode !== 'compare' && <Readout />}
+      {design && !blank && tool === 'section' && <SectionEditor left={left} right={inset} />}
+      {design && !blank && tool === 'mechanism' && <MechanismDock left={left} right={inset} />}
+      {mode === 'compare' && <CompareStage right={inset} />}
+      {mode !== 'compare' && !overlay && <ToolStrip />}
+      {inspectorOpen && !overlay && <Inspector />}
+      <Hints />
+      {overlay === 'new' && <NewWing />}
+      {overlay === 'designs' && <MyDesigns />}
+    </>
+  );
 }
 
 function TitleRail() {
-  const { doc, saveStatus, mode, pose, pins, section, speedKmh } = useStore((s) => s);
-  const primary = mode === 'design'
-    ? { label: 'Solve section', run: () => setMode('section'), off: false }
-    : mode === 'section'
-      ? !pins.A ? { label: 'Pin as A', run: () => pin('A'), off: section.status !== 'ready' || speedKmh === 0 }
-        : !pins.B ? { label: 'Pin as B', run: () => pin('B'), off: section.status !== 'ready' || speedKmh === 0 }
-          : { label: 'Compare A and B', run: () => setMode('compare'), off: false }
-      : { label: 'Back to section', run: () => setMode('section'), off: false };
-  const save = { loading: 'Opening', saved: 'Saved', saving: 'Saving', error: 'Not saved' }[saveStatus];
+  const { doc, saveStatus, saveProblem, mode, pose, overlay, compare } = useStore((s) => s);
+  const moves = hasMotion(doc.assembly);
+  const blank = !doc.assembly.elementOrder.length;
+  const primary = mode === 'compare' ? { label: 'Back to design', run: () => setMode('design'), off: false }
+    : moves ? { label: 'Compare modes', run: compareModes, off: false }
+      : mode === 'design' ? { label: 'Solve section', run: () => setMode('section'), off: blank }
+        : { label: 'Compare revisions', run: () => compareRevisions(), off: blank };
+  const toMode = (m: Mode) => { set({ overlay: null }); if (m !== 'compare') setMode(m); else if (mode !== 'compare') { if (compare.tab === 'modes' && !moves) compareRevisions(); else showCompare(compare.tab); } };
+  const toggle = (o: 'new' | 'designs') => set({ overlay: overlay === o ? null : o });
   return (
     <header className="rail">
       <div className="rail-left">
         <span className="wordmark">{BRAND.name}</span>
+        <button type="button" className="rail-button" aria-expanded={overlay === 'new'} onClick={() => toggle('new')}>New wing</button>
+        <button type="button" className="rail-button" aria-expanded={overlay === 'designs'} onClick={() => toggle('designs')}>My designs</button>
         <ProjectMenu name={doc.name} />
-        <span className={saveStatus === 'error' ? 'save error' : 'save'} role="status">{save}</span>
+        {saveStatus === 'error'
+          ? <button type="button" className="save error" title={`${saveProblem} Click to try again.`} data-testid="save-state" data-state="error" onClick={() => void retrySave()}>Not saved, retry</button>
+          : <span className="save" role="status" data-testid="save-state" data-state={saveStatus}>{{ loading: 'Opening', saved: 'Saved', saving: 'Saving' }[saveStatus]}</span>}
       </div>
-      <Segmented<Mode> label="Mode" value={mode} onChange={setMode}
+      <Segmented<Mode> label="Mode" value={mode} onChange={toMode}
         options={[{ value: 'design', label: 'Design' }, { value: 'section', label: 'Section' }, { value: 'compare', label: 'Compare' }]} />
       <div className="rail-right">
-        {mode !== 'compare' && <Segmented compact label="Wing position" value={pose} onChange={setPose} options={[{ value: 'corner', label: 'Corner' }, { value: 'straight', label: 'Straight' }]} />}
+        {mode !== 'compare' && moves && <Segmented compact label="Wing position" value={pose} onChange={setPose} options={[{ value: 'corner', label: 'Corner' }, { value: 'straight', label: 'Straight' }]} />}
         <button type="button" className="primary" disabled={primary.off} onClick={primary.run}>{primary.label}</button>
       </div>
     </header>
@@ -231,9 +284,8 @@ function TitleRail() {
 function ProjectMenu({ name }: { name: string }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(name);
-  const versions = useStore((s) => s.versions);
   const root = useRef<HTMLDivElement>(null);
-  const file = useRef<HTMLInputElement>(null);
+  const blank = useStore((s) => s.doc.assembly.elementOrder.length === 0);
   useEffect(() => setText(name), [name, open]);
   useEffect(() => {
     if (!open) return;
@@ -242,47 +294,59 @@ function ProjectMenu({ name }: { name: string }) {
     return () => window.removeEventListener('pointerdown', close);
   }, [open]);
   const apply = () => commit(rename(get().doc, text));
+  const run = (f: () => void) => () => { setOpen(false); f(); };
   return (
     <div className="project" ref={root} onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); } }}>
-      <button type="button" className="project-name" aria-expanded={open} onClick={() => setOpen(!open)}>{name}</button>
+      <button type="button" className="project-name" aria-expanded={open} title={name} onClick={() => setOpen(!open)}>{name}</button>
       {open && (
         <div className="menu">
           <label className="field"><span>Name</span><input value={text} maxLength={80} onChange={(e) => setText(e.target.value)} onBlur={apply} onKeyDown={(e) => { if (e.key === 'Enter') apply(); }} /></label>
-          <div className="button-pair">
-            <button type="button" className="button" onClick={() => void saveVersion()}>Save version</button>
-            <button type="button" className="button" onClick={exportDesign}>Export JSON</button>
+          <div className="menu-list">
+            <button type="button" onClick={run(() => void saveVersion())}>Save version<em>Ctrl S</em></button>
+            <button type="button" onClick={run(() => set({ overlay: 'designs' }))}>Versions and recovery</button>
+            <button type="button" onClick={run(() => compareRevisions())}>Compare revisions</button>
           </div>
-          <button type="button" className="quiet-button wide" onClick={() => file.current?.click()}>Open a design file</button>
-          <input ref={file} type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importDesign(f); e.target.value = ''; setOpen(false); }} />
-          {versions.length > 0 && <h3>Versions</h3>}
-          <ul>
-            {versions.map((v) => (
-              <li key={v.id}>
-                <button type="button" onClick={() => { loadDocument(v.doc); notify(`${v.name} opened. Undo returns to your design.`); setOpen(false); }}><span>{v.name}</span><code>{v.designHash.slice(0, 8)}</code></button>
-                <button type="button" className="icon-button" aria-label={`Delete ${v.name}`} onClick={() => void deleteVersion(v.id)}><Icon name="close" /></button>
-              </li>
-            ))}
-          </ul>
+          <h3>Export</h3>
+          <div className="menu-list">
+            <button type="button" onClick={run(() => exportDesign())}>Export JSON<em>Backup, transfer</em></button>
+            <button type="button" disabled={blank} onClick={run(exportGlb)}>Export GLB<em>3D viewers</em></button>
+            <button type="button" disabled={blank} onClick={run(exportAnalysis)}>Export surfaces<em>Tagged STL for analysis</em></button>
+          </div>
         </div>
       )}
     </div>
   );
 }
 
+const TOOLS: { id: ToolName; label: string }[] = [
+  { id: 'shape', label: 'Select and shape' }, { id: 'section', label: 'Section curves' }, { id: 'span', label: 'Span stations' }, { id: 'mechanism', label: 'Mechanism' },
+];
+
 function ToolStrip() {
-  const { toolsOpen, view: current, isolatedId, selectedId, guide, keepSlots, mode, playing, inspectorOpen } = useStore((s) => s);
+  const { toolsOpen, view: current, isolatedId, selectedId, guide, keepSlots, mode, playing, inspectorOpen, tool } = useStore((s) => s);
+  const blank = useStore((s) => s.doc.assembly.elementOrder.length === 0);
+  const history = useStore((s) => s.past.length > 0);
+  const ahead = useStore((s) => s.future.length > 0);
   if (!toolsOpen) return <button type="button" className="strip-tab" aria-label="Show tools" onClick={() => set({ toolsOpen: true })}><Icon name="unfold" /></button>;
   const Tool = (p: { icon: string; label: string; on?: boolean; off?: boolean; run: () => void }) => (
     <button type="button" className="tool" aria-label={p.label} aria-pressed={p.on} disabled={p.off} onClick={p.run}><Icon name={p.icon} /><span className="tool-tip">{p.label}</span></button>
   );
   return (
     <nav className="tools" aria-label="Tools">
+      {mode === 'design' && <>
+        <PartsMenu />
+        {TOOLS.map((t) => <Tool key={t.id} icon={t.id} label={t.label} on={tool === t.id} off={blank && t.id !== 'shape'} run={() => setTool(t.id)} />)}
+        <hr />
+      </>}
       {(['hero', 'rear', 'side', 'top'] as const).map((v) => <Tool key={v} icon={v} label={`${VIEWS[v].label} view, ${{ top: 1, side: 2, rear: 3, hero: 4 }[v]}`} on={mode === 'design' && current === v} run={() => setView(v)} />)}
       <Tool icon="fit" label="Fit, F" run={fit} />
       <hr />
+      <Tool icon="undo" label="Undo, Ctrl Z" off={!history} run={undo} />
+      <Tool icon="redo" label="Redo, Ctrl Shift Z" off={!ahead} run={redo} />
+      <hr />
       {mode === 'design' && <Tool icon="isolate" label={isolatedId ? 'Show all parts' : 'Isolate selection'} on={!!isolatedId} off={!selectedId && !isolatedId} run={() => isolate(isolatedId ? null : selectedId)} />}
-      {mode !== 'compare' && <Tool icon="slots" label="Keep downstream slots" on={keepSlots} run={() => set({ keepSlots: !keepSlots })} />}
-      {mode === 'design' && <Tool icon="guide" label="2026 Guide" on={guide} run={() => set({ guide: !guide, ...(guide ? {} : { inspectorOpen: true }) })} />}
+      <Tool icon="slots" label="Keep downstream slots" on={keepSlots} run={() => set({ keepSlots: !keepSlots })} />
+      {mode === 'design' && <Tool icon="guide" label="2026 Guide" on={guide} off={blank} run={() => set({ guide: !guide, ...(guide ? {} : { inspectorOpen: true }) })} />}
       {mode === 'section' && <Tool icon={playing ? 'pause' : 'play'} label={playing ? 'Pause tracers, Space' : 'Play tracers, Space'} run={() => set({ playing: !playing })} />}
       <span className="spacer" />
       <Tool icon="inspector" label={inspectorOpen ? 'Fold inspector' : 'Open inspector'} on={inspectorOpen} run={() => set({ inspectorOpen: !inspectorOpen })} />
@@ -292,25 +356,26 @@ function ToolStrip() {
 }
 
 function BottomStrip() {
-  const { mode, stationY, pose, view: v, section, notice, quiet, scope, panels } = useStore((s) => s);
+  const { mode, stationY, pose, view: v, section, notice, quiet, panels, scrub, compare } = useStore((s) => s);
+  const blank = useStore((s) => s.doc.assembly.elementOrder.length === 0);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     if (!notice) return;
     setVisible(true);
-    const t = setTimeout(() => setVisible(false), 4500);
+    const t = setTimeout(() => setVisible(false), notice.action ? 9000 : 5200);
     return () => clearTimeout(t);
   }, [notice]);
-  const solve = mode === 'design' ? 'No flow solved in Design'
+  const solve = blank ? 'No wing yet' : mode === 'compare' ? { idle: 'Nothing to solve', solving: 'Solving both sides', ready: 'Both sides solved' }[compare.status]
     : section.status === 'ready' && section.result ? `Solved in ${section.result.ms.toFixed(0)} ms, ${section.result.solution.n} panels`
       : { idle: 'Not solved', solving: `Solving, ${panels} panels per contour`, stale: 'Out of date', rejected: 'No solution at this cut', error: 'Solver error', ready: '' }[section.status];
   return (
     <footer className="strip">
       <span>mm, deg</span>
-      <span className="num">Y {mode === 'section' ? stationY : scope === 'tip' ? 'tips' : 0}</span>
-      <span>{mode === 'design' ? (v === 'free' ? 'Free view' : VIEWS[v].label) : 'Section plane'}</span>
-      <span>{pose === 'corner' ? 'Corner' : 'Straight'}</span>
-      <span className={visible && notice ? `notice ${notice.tone}` : 'notice'} role="status" aria-live="polite">{visible && notice ? notice.text : ''}</span>
-      {mode !== 'compare' && <span data-testid="solve-state" data-status={section.status}>{solve}</span>}
+      {mode !== 'compare' && <span className="num">Y {stationY < 0 ? `−${-stationY}` : stationY}</span>}
+      <span>{mode === 'design' ? (v === 'free' ? 'Free view' : VIEWS[v].label) : mode === 'section' ? 'Section plane' : 'Side by side'}</span>
+      {mode !== 'compare' && <span>{scrub !== null ? 'Between positions' : pose === 'corner' ? 'Corner' : 'Straight'}</span>}
+      <span className={visible && notice ? `notice ${notice.tone}` : 'notice'} role="status" aria-live="polite">{visible && notice ? notice.text : ''}{visible && notice?.action && <button type="button" onClick={() => { setVisible(false); notice.action?.run(); }}>{notice.action.label}</button>}</span>
+      <span data-testid="solve-state" data-status={mode === 'compare' ? compare.status : section.status}>{solve}</span>
       <button type="button" className="strip-button" aria-pressed={quiet} title="30 fps while moving, shorter refinement" onClick={() => set({ quiet: !quiet })}>Quiet</button>
     </footer>
   );

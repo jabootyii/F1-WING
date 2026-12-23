@@ -1,8 +1,10 @@
 import { DEG } from '../core/units';
+import { measureCubic, measureSurfaces, type CubicShape, type SectionMeasure } from './cubic';
 
 /**
- * Closed sharp-trailing-edge section. The equations are the ones documented in the seed,
- * implemented as typed functions. The strings in the seed file are never evaluated.
+ * Closed sharp-trailing-edge section. Two families share every function below: the equations
+ * documented in the seed, implemented as typed functions, and drawn cubic curves (`cubic.ts`).
+ * The strings in the seed file are never evaluated.
  */
 export interface SectionParams {
   /** Leading-edge origin, including span rise and offsets. */
@@ -15,6 +17,8 @@ export interface SectionParams {
   thickness: number;
   /** Degrees. Positive raises the trailing edge. */
   incidence: number;
+  /** Drawn section. When present it alone defines the surface, and `camber` and `thickness` are unused. */
+  cubic?: CubicShape;
 }
 
 export type Side = 1 | -1;
@@ -37,6 +41,7 @@ export function placeLocal(p: SectionParams, a: number, b: number): [number, num
 }
 
 export function sectionPoint(p: SectionParams, u: number, side: Side): [number, number] {
+  if (p.cubic) return placeLocal(p, p.chord * u, p.chord * p.cubic.z(u, side));
   return placeLocal(p, p.chord * u, camberOffset(u, p.chord, p.camber) + side * halfThickness(u, p.chord, p.thickness));
 }
 
@@ -44,7 +49,21 @@ export const trailingEdge = (p: SectionParams): [number, number] => placeLocal(p
 
 /** Point on the camber line, optionally offset normal to the chord by `lift` millimetres. */
 export const camberPoint = (p: SectionParams, u: number, lift = 0): [number, number] =>
-  placeLocal(p, p.chord * u, camberOffset(u, p.chord, p.camber) + lift);
+  placeLocal(p, p.chord * u, (p.cubic ? p.chord * p.cubic.camber(u) : camberOffset(u, p.chord, p.camber)) + lift);
+
+/** Surface height above the chord line, chord fraction. */
+export const surfaceHeight = (p: SectionParams, u: number, side: Side): number =>
+  (p.cubic ? p.cubic.z(u, side) : (camberOffset(u, 1, p.camber) + side * halfThickness(u, 1, p.thickness)));
+
+/** Thickness, camber, nose radius and trailing-edge angle as they come out of the evaluated curves. */
+export function measureSection(p: SectionParams): SectionMeasure {
+  if (p.cubic) return measureCubic(p.cubic.values);
+  return {
+    ...measureSurfaces((u) => surfaceHeight(p, u, 1), (u) => surfaceHeight(p, u, -1)),
+    noseRadius: (5 * p.thickness * 0.2969) ** 2 / 2,
+    teAngle: (2 * Math.atan(-5 * p.thickness * TE_SLOPE)) / DEG,
+  };
+}
 
 /**
  * Derivative of the local coordinates with respect to θ, where u = (1 − cos θ)/2.
@@ -53,6 +72,7 @@ export const camberPoint = (p: SectionParams, u: number, lift = 0): [number, num
  */
 export function localTangent(p: SectionParams, u: number, side: Side): [number, number] {
   const { chord: c, camber: m, thickness: t } = p;
+  if (p.cubic) { const [dx, dz] = p.cubic.tangent(u, side); return [c * dx, c * dz]; }
   if (u > 1 - 1e-12) return [c, 4 * m * c + side * 5 * t * c * TE_SLOPE];
   const sinHalf = Math.sqrt(u);
   const cosHalf = Math.sqrt(1 - u);

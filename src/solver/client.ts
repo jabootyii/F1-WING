@@ -11,17 +11,20 @@ export interface WorkerLike {
 }
 
 type Kind = WorkerRequest['type'];
-interface Pending { kind: Kind; resolve: (r: WorkerResponse) => void; reject: (e: Error) => void }
+/** Independent streams of requests. A comparison never supersedes the live preview, or the reverse. */
+export type Channel = 'live' | 'compare';
+type Lane = `${Channel}:${Kind}`;
+interface Pending { lane: Lane; resolve: (r: WorkerResponse) => void; reject: (e: Error) => void }
 type Body<T> = T extends unknown ? Omit<T, 'id'> : never;
 
 /**
- * Owns the section worker. Each request kind has a sequence number; a response that is not the
- * latest of its kind is rejected, so an old solve can never land on a newer shape.
+ * Owns the section worker. Each kind of request in each channel has a sequence number; a response that
+ * is not the latest of its lane is rejected, so an old solve can never land on a newer shape.
  * Solves are cached by the content of the cut.
  */
 export class SectionClient {
   private seq = 0;
-  private latest: Record<Kind, number> = { solve: 0, field: 0, lines: 0 };
+  private latest = new Map<Lane, number>();
   private pending = new Map<number, Pending>();
   private solved = new Map<string, SolvedSection>();
   private fields = new Map<string, FieldSample>();
@@ -37,33 +40,34 @@ export class SectionClient {
     const p = this.pending.get(r.id);
     if (!p) return;
     this.pending.delete(r.id);
-    if (this.latest[p.kind] !== r.id) { this.stats.stale++; p.reject(new StaleResponse()); return; }
+    if (this.latest.get(p.lane) !== r.id) { this.stats.stale++; p.reject(new StaleResponse()); return; }
     if (r.type === 'error') p.reject(new SolveFailure(r.code, r.message)); else p.resolve(r);
   }
 
-  private send(body: Body<WorkerRequest>): Promise<WorkerResponse> {
+  private send(body: Body<WorkerRequest>, channel: Channel): Promise<WorkerResponse> {
     const id = ++this.seq;
-    this.latest[body.type] = id;
+    const lane: Lane = `${channel}:${body.type}`;
+    this.latest.set(lane, id);
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { kind: body.type, resolve, reject });
+      this.pending.set(id, { lane, resolve, reject });
       this.worker.postMessage({ ...body, id } as WorkerRequest);
     });
   }
 
   /** Marks every outstanding response as stale. Called as soon as the design changes. */
-  invalidate(): void {
+  invalidate(channel: Channel = 'live'): void {
     const id = ++this.seq;
-    this.latest = { solve: id, field: id, lines: id };
+    for (const k of ['solve', 'field', 'lines'] as const) this.latest.set(`${channel}:${k}`, id);
   }
 
   cached(key: string): SolvedSection | undefined { return this.solved.get(key); }
   cachedField(key: string): FieldSample | undefined { return this.fields.get(key); }
 
-  async solve(req: SectionRequest): Promise<SolvedSection> {
+  async solve(req: SectionRequest, channel: Channel = 'live'): Promise<SolvedSection> {
     const hit = this.solved.get(req.key);
-    if (hit && this.resident.includes(req.key)) { this.stats.cacheHits++; this.latest.solve = ++this.seq; return hit; }
+    if (hit && this.resident.includes(req.key)) { this.stats.cacheHits++; this.latest.set(`${channel}:solve`, ++this.seq); return hit; }
     const strip = (l: SectionRequest['elements']) => l.map((e) => ({ id: e.elementId, xz: e.contour }));
-    const r = await this.send({ type: 'solve', key: req.key, contours: strip(req.elements), coarse: strip(req.coarse) });
+    const r = await this.send({ type: 'solve', key: req.key, contours: strip(req.elements), coarse: strip(req.coarse) }, channel);
     if (r.type !== 'solve') throw new Error('Unexpected worker response');
     this.stats.solves++;
     this.stats.lastSolveMs = r.ms;
@@ -75,10 +79,10 @@ export class SectionClient {
     return value;
   }
 
-  async field(key: string, window: FieldWindow): Promise<FieldSample> {
+  async field(key: string, window: FieldWindow, channel: Channel = 'live'): Promise<FieldSample> {
     const hit = this.fields.get(key);
     if (hit) return hit;
-    const r = await this.send({ type: 'field', key, window });
+    const r = await this.send({ type: 'field', key, window }, channel);
     if (r.type !== 'field') throw new Error('Unexpected worker response');
     this.stats.lastFieldMs = r.ms;
     this.fields.set(key, r.field);
@@ -86,8 +90,8 @@ export class SectionClient {
     return r.field;
   }
 
-  async lines(key: string, window: FieldWindow, seeds: [number, number][]): Promise<Streamline[]> {
-    const r = await this.send({ type: 'lines', key, window, seeds });
+  async lines(key: string, window: FieldWindow, seeds: [number, number][], channel: Channel = 'live'): Promise<Streamline[]> {
+    const r = await this.send({ type: 'lines', key, window, seeds }, channel);
     if (r.type !== 'lines') throw new Error('Unexpected worker response');
     this.stats.lastLinesMs = r.ms;
     return r.lines;

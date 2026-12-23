@@ -132,7 +132,8 @@ describe('Invalid sections and defects', () => {
     expect(dip?.state).toBe('violation');
     const slot = guideChecks(evaluateDocument(setElementParam(doc, 'flap-2', 'dz', 6, { scope: 'span', keepSlots: false }))).find((c) => c.id === 'slot-gap');
     expect(slot?.state).toBe('violation');
-    expect(guideChecks(ev).filter((c) => c.state === 'unchecked').length).toBe(3);
+    expect(guideChecks(ev).filter((c) => c.state === 'unchecked').map((c) => c.id)).toEqual(['endplate-volume', 'pylon-volume']);
+    expect(guideChecks(ev).find((c) => c.id === 'mechanism')?.state).toBe('pass');
     expect(slotGaps(ev, 0, 'straight', 128)[0].gap).toBeCloseTo(34.15, 1);
   });
 });
@@ -142,7 +143,7 @@ describe('Extension contract', () => {
     const box = (id: string): EvaluatedBody => ({
       id: `${id}/body`, partId: id, patch: 'test_beam', label: 'Beam', group: 'fixed', span: [-20, 20],
       tessellate: () => ({ positions: new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]), normals: new Float32Array(12), uvs: new Float32Array(8), indices: new Uint32Array([0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]), groups: [{ finish: 'graphite', start: 0, count: 12 }] }),
-      cut: (y) => (Math.abs(y) <= 20 ? { kind: 'hardware', bodyId: `${id}/body`, label: 'Beam' } : null),
+      cut: (y) => (Math.abs(y) <= 20 ? { kind: 'hardware', bodyId: `${id}/body`, label: 'Beam', group: 'fixed' } : null),
       signature: () => new Float64Array([1, 2, 3]),
     });
     const withBeam: DesignDocument = { ...doc, assembly: { ...doc.assembly, parts: [...doc.assembly.parts, { id: 'beam', kind: 'test-beam', name: 'Beam' } as unknown as Part] } };

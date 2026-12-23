@@ -16,10 +16,21 @@ export interface LiftingCut {
   bodyId: string;
   group: MotionGroup;
   chord: number;
+  /** Corner incidence, degrees. */
+  incidence: number;
   /** Counter-clockwise closed contour from the trailing edge, Corner coordinates, interleaved XR,Z. */
   contour(panelsPerSide: number): Float64Array;
 }
-export interface HardwareCut { kind: 'hardware'; bodyId: string; label: string }
+export interface HardwareCut {
+  kind: 'hardware';
+  bodyId: string;
+  label: string;
+  group: MotionGroup;
+  /** Why the section solver refuses this cut, when the general reason does not fit. */
+  reason?: string;
+  /** Closed outline in the cut plane, Corner coordinates, for clearance checks. */
+  outline?: () => Float64Array;
+}
 export type BodyCut = LiftingCut | HardwareCut;
 
 export interface EvaluatedBody {
@@ -43,8 +54,10 @@ export interface AssemblyContext {
   motion: MotionSpec;
   spine: Spine;
   loft(elementId: string): ElementLoft;
-  /** |Y| at which profiles end on the given side. */
+  /** |Y| at which every profile still exists on the given side. */
   trimAbsY(side: -1 | 1): number;
+  /** |Y| of the endplate's inner face at a height. Differs from `trimAbsY` only when the plate is tilted. */
+  trimAt(side: -1 | 1, z: number): number;
 }
 
 export interface PartDefinition<P extends PartBase = PartBase> {

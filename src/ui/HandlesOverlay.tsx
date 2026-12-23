@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { evaluatedOf, get, shownDoc, useStore } from '../store/store';
-import { beginGesture, cancelGesture, commit, commitGesture, updateGesture } from '../store/actions';
+import { editOptions, evaluatedOf, get, set, shownDoc, useStore } from '../store/store';
+import { beginGesture, cancelGesture, commit, commitGesture, learn, updateGesture } from '../store/actions';
 import { findPart, isWingElement, type DesignDocument } from '../model/document';
+import { activeY } from '../model/commands';
 import { sectionContour } from '../geometry/section';
 import { rotateContour } from '../geometry/motion';
 import { useCamera } from './view';
-import { handleDirection, handlesFor, solveHandle, type HandleSpec } from './handles';
+import { handleDirection, handlesFor, hardwareHandles, hingeHandle, solveHandle, stationHandles, type HandleSpec } from './handles';
 import type { Vec3 } from '../core/frames';
 
 interface Active { id: HandleSpec['id']; base: DesignDocument; from: number[]; text: string; origin: Vec3 }
@@ -15,14 +16,17 @@ const pathOf = (pts: [number, number][]) => pts.map(([x, y], i) => `${i ? 'L' : 
 export function HandlesOverlay() {
   const vp = useCamera();
   const doc = useStore(shownDoc);
-  const { selectedId, isolatedId, scope, keepSlots, mode, stationY } = useStore((s) => s);
+  const s = useStore((q) => q);
+  const { selectedId, isolatedId, scope, mode, stationY, tool, scrub } = s;
+  const opt = useMemo(() => editOptions({ scope, keepSlots: s.keepSlots, editY: s.editY, side: s.side }), [scope, s.keepSlots, s.editY, s.side]);
   const [active, setActive] = useState<Active | null>(null);
   const session = useRef<{ spec: HandleSpec; v: number[]; target: [number, number]; last: [number, number]; pointer: number } | null>(null);
 
   const trim = useMemo(() => Math.min(evaluatedOf(doc).ctx.trimAbsY(-1), evaluatedOf(doc).ctx.trimAbsY(1)), [doc]);
-  const y = mode === 'section' ? stationY : scope === 'tip' ? Math.min(trim - 40, 520) : 0;
   const part = selectedId ? findPart(doc, selectedId) : undefined;
-  const editable = part && isWingElement(part) && mode !== 'compare';
+  const element = part && isWingElement(part) ? part : null;
+  const inner = Math.min(trim - 40, doc.assembly.halfSpan * 0.92);
+  const y = mode === 'section' ? stationY : element ? Math.min(inner, Math.max(-inner, activeY(doc, element.id, opt))) : 0;
 
   useEffect(() => {
     if (!active) return;
@@ -38,11 +42,17 @@ export function HandlesOverlay() {
     return () => window.removeEventListener('keydown', cancel, true);
   }, [active]);
 
-  if (!vp || !editable || !part) return null;
+  if (!vp || mode === 'compare' || s.overlay || !doc.assembly.elementOrder.length) return null;
   const angle = vp.poseAngle;
   const project = (p: Readonly<Vec3>) => vp.project(p);
-  const specs = handlesFor(doc, part.id, y, scope, keepSlots, mode === 'design' && scope !== 'tip')
-    .filter((h) => h.id === 'dip' || h.id === 'tip' || h.id === 'move' || handleDirection(h, doc, angle, project)[2] > 1e-4);
+  const design = mode === 'design';
+  const all: HandleSpec[] = scrub !== null ? [] : design && tool === 'section' ? []
+    : design && tool === 'span' ? stationHandles(doc, element?.id ?? null, s.view === 'top', s.editY, (q) => set({ editY: q, scope: 'station' }))
+      : design && tool === 'mechanism' ? [hingeHandle(stationY)]
+        : element ? handlesFor(doc, element.id, y, opt, design && scope !== 'tip' && scope !== 'station')
+          : design && part ? hardwareHandles(doc, part.id) : [];
+  const specs = all.filter((h) => h.eps.length > 1 || h.look === 'dip' || h.look === 'tip' || handleDirection(h, doc, angle, project)[2] > 1e-4);
+  if (!specs.length && !element) return null;
 
   const outline = (d: DesignDocument, id: string): string => {
     const ev = evaluatedOf(d);
@@ -61,6 +71,7 @@ export function HandlesOverlay() {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.focus({ preventScroll: true });
+    h.press?.();
     const base = get().doc;
     const origin = h.point(base, angle);
     session.current = { spec: h, v: h.read(base), target: project(origin), last: [e.clientX, e.clientY], pointer: e.pointerId };
@@ -68,14 +79,14 @@ export function HandlesOverlay() {
     setActive({ id: h.id, base, from: h.read(base), text: h.format(h.read(base), h.read(base)), origin });
   };
   const move = (e: React.PointerEvent<HTMLElement>) => {
-    const s = session.current;
-    if (!s || !active || e.pointerId !== s.pointer) return;
+    const q = session.current;
+    if (!q || !active || e.pointerId !== q.pointer) return;
     const k = e.shiftKey ? 0.1 : 1;
-    s.target = [s.target[0] + (e.clientX - s.last[0]) * k, s.target[1] + (e.clientY - s.last[1]) * k];
-    s.last = [e.clientX, e.clientY];
-    s.v = solveHandle(s.spec, active.base, s.v, s.target, angle, project);
-    updateGesture((d) => s.spec.apply(d, s.v));
-    setActive({ ...active, text: s.spec.format(s.spec.read(get().draft ?? active.base), active.from) });
+    q.target = [q.target[0] + (e.clientX - q.last[0]) * k, q.target[1] + (e.clientY - q.last[1]) * k];
+    q.last = [e.clientX, e.clientY];
+    q.v = solveHandle(q.spec, active.base, q.v, q.target, angle, project);
+    updateGesture((d) => q.spec.apply(d, q.v));
+    setActive({ ...active, text: q.spec.format(q.spec.read(get().draft ?? active.base), active.from) });
   };
   const up = (e: React.PointerEvent<HTMLElement>) => {
     if (!session.current || e.pointerId !== session.current.pointer) return;
@@ -90,7 +101,9 @@ export function HandlesOverlay() {
     if (!d) return;
     e.preventDefault();
     e.stopPropagation();
+    h.press?.();
     const v = h.read(get().doc);
+    learn('drag');
     commit(h.apply(get().doc, v.length === 2 ? [v[0] + d[0] * k, v[1] + d[1] * k] : [v[0] + (d[0] + d[1]) * k]));
   };
 
@@ -98,19 +111,20 @@ export function HandlesOverlay() {
   const now = activeSpec ? project(activeSpec.point(doc, angle)) : null;
   const was = active ? project(active.origin) : null;
   const order = doc.assembly.elementOrder.filter((id) => !isolatedId || id === isolatedId);
+  const lines = design && element && tool !== 'span' && tool !== 'mechanism';
 
   return (
     <div className="handles">
       <svg aria-hidden="true">
-        {mode === 'design' && order.map((id) => <path key={id} d={outline(doc, id)} className={id === part.id ? 'station-line on' : 'station-line'} />)}
-        {active && order.map((id) => <path key={`g${id}`} d={outline(active.base, id)} className="ghost-line" />)}
+        {lines && order.map((id) => <path key={id} d={outline(doc, id)} className={id === selectedId ? 'station-line on' : 'station-line'} />)}
+        {active && element && order.map((id) => <path key={`g${id}`} d={outline(active.base, id)} className="ghost-line" />)}
         {now && was && Math.hypot(now[0] - was[0], now[1] - was[1]) > 1 && (
           <g className="dimension">
             <line x1={was[0]} y1={was[1]} x2={now[0]} y2={now[1]} />
             <circle cx={was[0]} cy={was[1]} r="2.5" />
           </g>
         )}
-        {specs.filter((h) => h.id === 'incidence').map((h) => {
+        {specs.filter((h) => h.look === 'incidence').map((h) => {
           const te = specs.find((q) => q.id === 'chord');
           if (!te) return null;
           const a = project(te.point(doc, angle));
@@ -123,15 +137,16 @@ export function HandlesOverlay() {
         const [dx, dy] = handleDirection(h, doc, angle, project);
         const v = h.read(doc);
         const turn = (Math.atan2(dy, dx) * 180) / Math.PI;
+        const plain = h.look === 'move' || h.look === 'corner' || h.look === 'hinge';
         return (
           <div
             key={h.id} role="slider" tabIndex={0} data-handle={h.id}
-            className={`handle ${h.id}${active?.id === h.id ? ' active' : ''}${active && active.id !== h.id ? ' muted' : ''}`}
+            className={`handle ${h.look}${h.on ? ' chosen' : ''}${active?.id === h.id ? ' active' : ''}${active && active.id !== h.id ? ' muted' : ''}`}
             style={{ transform: `translate(${x.toFixed(1)}px, ${yy.toFixed(1)}px)` }}
-            aria-label={`${part.name} ${h.label.toLowerCase()}`} aria-valuenow={Number(v[0].toFixed(4))} aria-valuetext={h.format(v, v)}
+            aria-label={`${element && tool !== 'span' ? `${element.name} ${h.label.toLowerCase()}` : h.label}`} aria-valuenow={Number(v[0].toFixed(4))} aria-valuetext={h.format(v, v)}
             onPointerDown={down(h)} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={key(h)}
           >
-            <span className="grip" style={h.id === 'move' ? undefined : { rotate: `${turn.toFixed(1)}deg` }} />
+            <span className="grip" style={plain ? undefined : { rotate: `${turn.toFixed(1)}deg` }} />
             <span className="tag">{active?.id === h.id ? active.text : h.label}</span>
           </div>
         );

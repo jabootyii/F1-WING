@@ -14,17 +14,24 @@ const ringLoop = (corners: readonly Corner[], inset: number, y: number, inPlane:
 export function addCrownedPlate(
   b: MeshBuilder,
   corners: readonly Corner[],
-  opt: { y: number; side: -1 | 1; edge: number; thickness: number; taper: number; near: Finish; far: Finish; arc?: number; step?: number },
+  opt: { y: number; side: -1 | 1; edge: number; thickness: number; taper: number; near: Finish; far: Finish; rim?: 'round' | 'chamfer' | 'square'; arc?: number; step?: number },
 ): void {
   const { y, side, edge, thickness, taper } = opt;
   const arc = opt.arc ?? 12;
   const step = opt.step ?? 12;
   const r = edge / 2;
   const loops: Loop[] = [];
-  const rim = 6;
-  for (let i = 0; i <= rim; i++) {
-    const a = (Math.PI * i) / rim - Math.PI / 2;
-    loops.push(ringLoop(corners, r - r * Math.cos(a), y + side * (r + r * Math.sin(a)), Math.cos(a), side * Math.sin(a), arc, step));
+  const round = opt.rim ?? 'round';
+  if (round === 'round') {
+    const rim = 6;
+    for (let i = 0; i <= rim; i++) {
+      const a = (Math.PI * i) / rim - Math.PI / 2;
+      loops.push(ringLoop(corners, r - r * Math.cos(a), y + side * (r + r * Math.sin(a)), Math.cos(a), side * Math.sin(a), arc, step));
+    }
+  } else {
+    // A square edge keeps a 0.2 mm break. A chamfer takes the outer half of the edge at 45 degrees.
+    const c = round === 'square' ? Math.min(0.2, r / 2) : r;
+    loops.push(ringLoop(corners, 0, y, 1, -side, arc, step), ringLoop(corners, 0, y + side * (edge - c), 1, 0, arc, step), ringLoop(corners, 0, y + side * (edge - c), 1, side, arc, step), ringLoop(corners, c, y + side * edge, 1, side, arc, step));
   }
   const crown = 12;
   if (thickness > edge) {
@@ -33,7 +40,7 @@ export function addCrownedPlate(
       const s = i / crown;
       const e = s * s * (3 - 2 * s);
       const slope = (gain * 6 * s * (1 - s)) / taper;
-      loops.push(ringLoop(corners, r + taper * s, y + side * (edge + gain * e), slope, side, arc, step));
+      loops.push(ringLoop(corners, Math.max(r, round === 'square' ? 0.2 : r) + taper * s, y + side * (edge + gain * e), slope, side, arc, step));
     }
   }
   b.begin(opt.near);

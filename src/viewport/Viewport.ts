@@ -76,6 +76,8 @@ export class Viewport {
   private readonly materials: MaterialSet;
   private readonly mask = new MeshBasicMaterial({ color: 0xffffff, side: 2 });
   private readonly ghost = new MeshBasicMaterial({ color: new Color('#7d8b98'), transparent: true, opacity: 0.1, depthWrite: false });
+  /** See through the near endplate in side elevations even without a selection. */
+  private seeThrough = false;
   /** Bodies seen through because they stand between a side-on camera and the selected part. */
   private ghosted = new Set<string>();
   private readonly environment: Texture;
@@ -205,8 +207,10 @@ export class Viewport {
         mesh.frustumCulled = false;
         mesh.userData.partId = b.partId;
         this.bodies.set(b.id, mesh);
-        (b.group === 'moving' ? this.moving : this.fixed).add(mesh);
       }
+      // An element can join or leave the moving group between two revisions.
+      const home = b.group === 'moving' ? this.moving : this.fixed;
+      if (mesh.parent !== home) home.add(mesh);
       mesh.geometry = g;
       mesh.userData.finishes = data.groups.map((q) => this.materials[q.finish]);
       mesh.userData.span = b.span;
@@ -215,6 +219,7 @@ export class Viewport {
     for (const [id, mesh] of this.bodies) if (!keep.has(id)) { mesh.geometry.dispose(); mesh.removeFromParent(); this.bodies.delete(id); }
     this.stats.triangles = tris;
     this.shaping = quality === 'drag';
+    this.setAngle(this.angle);
     if (this.cutTarget !== null) this.plane.setCut(ev, this.cutTarget);
     this.applyVisibility();
     this.stats.geometryMs = performance.now() - t0;
@@ -225,6 +230,7 @@ export class Viewport {
   setIsolated(id: string | null): void { if (id !== this.isolated) { this.isolated = id; this.applyVisibility(); this.touch(); } }
   /** Stop refining the image after one sample while a solve needs the processor. */
   setHold(on: boolean): void { if (on !== this.held) { this.held = on; this.invalidate(); } }
+  setSeeThrough(on: boolean): void { if (on !== this.seeThrough) { this.seeThrough = on; this.touch(); } }
   setGuide(on: boolean): void { this.guide.visible = on; this.touch(); }
   setInsets(i: Insets, animate = true): void {
     const old = this.rig.insets;
@@ -292,7 +298,7 @@ export class Viewport {
   private updateGhosts(): void {
     const { yaw, pitch } = this.rig.state;
     const sideways = Math.sin((yaw * Math.PI) / 180);
-    const on = this.selected !== null && this.isolated === null && this.cutTarget === null && Math.abs(sideways) > 0.94 && Math.abs(pitch) < 30;
+    const on = (this.selected !== null || this.seeThrough) && this.isolated === null && this.cutTarget === null && Math.abs(sideways) > 0.94 && Math.abs(pitch) < 30;
     const limit = (this.ev?.assembly.halfSpan ?? 575) * 0.86;
     const next = new Set<string>();
     if (on) for (const [id, m] of this.bodies) {

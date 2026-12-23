@@ -32,3 +32,16 @@ export function cpLookup(): Uint8Array {
 
 export const cpGradientCss = (): string =>
   `linear-gradient(to right, ${Array.from({ length: 25 }, (_, i) => `rgb(${cpColor(CP_RANGE.suction + (span * i) / 24).join(' ')})`).join(', ')})`;
+
+/** Local speed over free-stream speed. One blue ramp from dark to light, the same range for every result. */
+export const SPEED_RANGE = { low: 0, high: 2.5 } as const;
+const SPEED: [number, string][] = [[0, '#050608'], [0.5, '#0d1a21'], [1, '#17394a'], [1.5, '#2c7391'], [2, '#68b5d3'], [2.5, '#e3f6fd']];
+export function speedColor(v: number): [number, number, number] {
+  const x = Math.min(SPEED_RANGE.high, Math.max(SPEED_RANGE.low, v));
+  const i = Math.min(SPEED.length - 2, SPEED.findIndex((_, k) => k + 1 === SPEED.length || x <= SPEED[k + 1][0]));
+  const [a, ca] = SPEED[i];
+  const [b, cb] = SPEED[i + 1];
+  const [p, q] = [rgb(ca), rgb(cb)];
+  return [0, 1, 2].map((k) => Math.round(p[k] + (q[k] - p[k]) * ((x - a) / (b - a)))) as [number, number, number];
+}
+export const speedGradientCss = (): string => `linear-gradient(to right, ${SPEED.map(([v, c]) => `${c} ${(v / SPEED_RANGE.high) * 100}%`).join(', ')})`;

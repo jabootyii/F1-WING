@@ -1,22 +1,40 @@
 import { SectionClient, SolveFailure, StaleResponse } from '../solver/client';
-import { composeResult, planSection } from '../solver/section';
+import { composeResult, planSection, type SectionResult } from '../solver/section';
 import type { FieldWindow } from '../solver/field';
 import { db } from '../persistence/db';
-import { parseDesign, parseDesignText, serialiseDesign } from '../model/schema';
-import { BRAND } from '../config/brand';
-import { EMPTY_SECTION, evaluatedOf, get, set, useStore, type Pin, type State, type Version } from './store';
-import { loadDocument, notify } from './actions';
-import { clamp } from '../model/commands';
-import { hashJson } from '../core/hash';
-import { pressureCsv } from '../solver/table';
+import { openLast, listProjects } from '../persistence/projects';
+import { profileBox } from '../model/construct';
+import type { DesignDocument } from '../model/document';
+import { installedSeedDocument } from '../model/seed';
 import { SOLVER } from '../solver/protocol';
+import { EMPTY_SECTION, evaluatedOf, get, set, useStore, type Pin, type State } from './store';
+import { notify } from './actions';
+import { adopt, queueSave, refreshProjects } from './projects';
 
 /** Display window for the field and the tracers. The flow itself is unbounded. */
 export const FIELD_WINDOW: FieldWindow = { x0: -90, x1: 930, z0: 470, z1: 1110 };
 
+const windows = new WeakMap<object, FieldWindow>();
+/** The standard window, moved only when a design does not sit inside it. */
+export function windowOf(doc: DesignDocument): FieldWindow {
+  let w = windows.get(doc.assembly);
+  if (!w) {
+    const b = profileBox(doc, 0);
+    const F = FIELD_WINDOW;
+    w = !b || (b.x0 > F.x0 + 150 && b.x1 < F.x1 - 150 && b.z0 > F.z0 + 120 && b.z1 < F.z1 - 120) ? F
+      : { x0: Math.min(F.x0, b.x0 - 240), x1: Math.max(F.x1, b.x1 + 280), z0: Math.min(F.z0, b.z0 - 260), z1: Math.max(F.z1, b.z1 + 260) };
+    windows.set(doc.assembly, w);
+  }
+  return w;
+}
+
 export const client = new SectionClient(new Worker(new URL('../solver/worker.ts', import.meta.url), { type: 'module' }) as never);
 
-const wantsSolve = (s: State) => s.mode === 'section';
+/** Loads are live in both workspaces. Streamlines and the field are drawn only in Section. */
+const wantsSolve = (s: State) => s.mode !== 'compare';
+const wantsField = (s: State) => s.mode === 'section';
+/** Quiet time after a design edit before the solver starts, ms. */
+const SETTLE = 220;
 
 /** Serial pump: at most one job in flight, and only the newest request waits behind it. */
 function pump(job: () => Promise<void>): () => void {
@@ -33,8 +51,19 @@ function pump(job: () => Promise<void>): () => void {
   return () => void run();
 }
 
-export const rakeSeeds = (s: Pick<State, 'rake'>): [number, number][] =>
-  Array.from({ length: s.rake.count }, (_, i) => [s.rake.x, s.rake.z + s.rake.height * (i / Math.max(1, s.rake.count - 1) - 0.5)]);
+/** Every load solved in this session, by exact design and conditions. Used to show the other position's value. */
+const known = new WeakMap<object, Map<string, SectionResult>>();
+const tag = (y: number, pose: string, panels: number) => `${y}|${pose}|${panels}`;
+export const knownResult = (doc: DesignDocument, y: number, pose: string, panels: number): SectionResult | null => known.get(doc.assembly)?.get(tag(y, pose, panels)) ?? null;
+export function remember(doc: DesignDocument, r: SectionResult): void {
+  let m = known.get(doc.assembly);
+  if (!m) { m = new Map(); known.set(doc.assembly, m); }
+  if (m.size > 40) m.clear();
+  m.set(tag(r.manifest.stationY, r.manifest.pose, r.manifest.panelsPerContour), r);
+}
+
+export const rakeSeeds = (rake: State['rake']): [number, number][] =>
+  Array.from({ length: rake.count }, (_, i) => [rake.x, rake.z + rake.height * (i / Math.max(1, rake.count - 1) - 0.5)]);
 
 const solveNow = pump(async () => {
   const s = get();
@@ -50,17 +79,28 @@ const solveNow = pump(async () => {
       return;
     }
     const { request } = plan;
-    set((q) => ({ section: { ...q.section, status: 'solving', field: null, lines: null, message: '' } }));
-    const solved = await client.solve(request);
-    if (!current()) return;
-    const result = composeResult(solved, request, doc, ev);
-    set({ section: { status: 'ready', result, field: client.cachedField(request.key) ?? null, lines: null, message: '', nearestCleanY: null } });
-    const lines = await client.lines(request.key, FIELD_WINDOW, rakeSeeds(get()));
-    if (!current()) return;
-    set((q) => ({ section: { ...q.section, lines } }));
-    const field = await client.field(request.key, FIELD_WINDOW);
-    if (!current()) return;
-    set((q) => ({ section: { ...q.section, field } }));
+    let result: SectionResult | null = s.section.status === 'ready' && s.section.result?.key === request.key && s.section.result.manifest.designHash === ev.designHash && s.section.result.manifest.pose === pose ? s.section.result : null;
+    if (!result) {
+      // Whatever was on screen belongs to another shape or position, so it goes before the solve starts.
+      set({ section: { ...EMPTY_SECTION, status: 'solving' }, probe: null });
+      const solved = await client.solve(request);
+      if (!current()) return;
+      result = composeResult(solved, request, doc, ev);
+      remember(doc, result);
+      set({ section: { status: 'ready', result, field: client.cachedField(request.key) ?? null, lines: null, message: '', nearestCleanY: null } });
+    }
+    if (!wantsField(get())) return;
+    const box = windowOf(doc);
+    if (!get().section.lines) {
+      const lines = await client.lines(request.key, box, rakeSeeds(get().rake));
+      if (!current()) return;
+      set((q) => ({ section: { ...q.section, lines } }));
+    }
+    if (!get().section.field) {
+      const field = await client.field(request.key, box);
+      if (!current()) return;
+      set((q) => ({ section: { ...q.section, field } }));
+    }
   } catch (e) {
     if (e instanceof StaleResponse) return;
     if (!current()) return;
@@ -69,64 +109,20 @@ const solveNow = pump(async () => {
   }
 });
 
+let settle: ReturnType<typeof setTimeout> | undefined;
+const solveSoon = (wait: number): void => { clearTimeout(settle); if (wait <= 0) solveNow(); else settle = setTimeout(solveNow, wait); };
+/** Try again after a solver error. */
+export const resolve = (): void => solveSoon(0);
+
 const retrace = pump(async () => {
-  const { section } = get();
-  if (section.status !== 'ready' || !section.result) return;
+  const { section, doc } = get();
+  if (section.status !== 'ready' || !section.result || !wantsField(get())) return;
   const key = section.result.key;
   try {
-    const lines = await client.lines(key, FIELD_WINDOW, rakeSeeds(get()));
+    const lines = await client.lines(key, windowOf(doc), rakeSeeds(get().rake));
     if (get().section.result?.key === key && get().section.status === 'ready') set((q) => ({ section: { ...q.section, lines } }));
   } catch (e) { if (!(e instanceof StaleResponse)) throw e; }
 });
-
-/* --------------------------------------------------------------- autosave */
-
-let saveTimer: ReturnType<typeof setTimeout> | undefined;
-async function saveNow(): Promise<void> {
-  const s = get();
-  try {
-    await db.put('kv', 'current', { doc: s.doc, session: { stationY: s.stationY, pose: s.pose, speedKmh: s.speedKmh, panels: s.panels, keepSlots: s.keepSlots, savedAt: Date.now() } });
-    if (get().doc === s.doc) set({ saveStatus: 'saved' });
-  } catch { set({ saveStatus: 'error' }); }
-}
-
-export async function saveVersion(name?: string): Promise<void> {
-  const { doc } = get();
-  const v: Version = {
-    id: crypto.randomUUID(), name: (name ?? '').trim() || `${doc.name}, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-    savedAt: Date.now(), designHash: hashJson(doc.assembly), doc,
-  };
-  try {
-    await db.put('versions', v.id, v);
-    set((s) => ({ versions: [v, ...s.versions] }));
-    notify('Version saved');
-  } catch { notify('The version could not be saved in this browser.', 'warning'); }
-}
-export async function deleteVersion(id: string): Promise<void> {
-  await db.remove('versions', id);
-  set((s) => ({ versions: s.versions.filter((v) => v.id !== id) }));
-}
-
-function download(text: string, type: string, name: string, suffix: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${name.replace(/[^\w.-]+/g, '-').replace(/^-|-$/g, '') || 'design'}${suffix}`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
-export const exportDesign = (): void => download(serialiseDesign(get().doc), 'application/json', get().doc.name, BRAND.documentFileSuffix);
-export function exportPressure(): void {
-  const s = get();
-  const r = s.section.result;
-  if (r && s.section.status === 'ready' && s.speedKmh > 0) download(pressureCsv(r, s), 'text/csv', `${s.doc.name}-Y${s.stationY}-${s.pose}`, '.cp.csv');
-}
-export async function importDesign(file: File): Promise<void> {
-  try {
-    loadDocument(parseDesignText(await file.text()));
-    notify(`Opened ${file.name}`);
-  } catch (e) { notify(e instanceof Error ? `Not opened. ${e.message}` : 'Not opened.', 'warning'); }
-}
 
 /* ----------------------------------------------------------------- wiring */
 
@@ -135,51 +131,42 @@ export async function startEffects(): Promise<void> {
   if (started) return;
   started = true;
   try {
-    const stored = await db.get<{ doc: unknown; session?: Partial<State> }>('kv', 'current');
-    if (stored) {
-      const q = stored.session ?? {};
-      set({
-        doc: parseDesign(stored.doc),
-        ...(typeof q.stationY === 'number' ? { stationY: clamp(q.stationY, -565, 565) } : {}),
-        ...(q.pose === 'straight' || q.pose === 'corner' ? { pose: q.pose } : {}),
-        ...(typeof q.speedKmh === 'number' ? { speedKmh: clamp(q.speedKmh, 0, 380) } : {}),
-        ...(q.panels === 128 || q.panels === 192 || q.panels === 256 ? { panels: q.panels } : {}),
-        ...(typeof q.keepSlots === 'boolean' ? { keepSlots: q.keepSlots } : {}),
-      });
-    }
-    const versions = (await db.all<Version>('versions')).filter((v) => { try { parseDesign(v.doc); return true; } catch { return false; } });
+    const opened = await openLast(installedSeedDocument);
+    adopt(opened.project, opened.legacyOwner);
+    const learned = await db.get<string[]>('kv', 'learned');
     // A result from another solver version is not comparable, so it is not restored.
-    const pins = (await db.all<Pin>('pins')).filter((p) => p.result?.manifest?.solverVersion === SOLVER.version);
+    const pins = (await db.all<Pin>('pins')).filter((p) => p.result?.manifest?.solverVersion === SOLVER.version && p.doc?.schema === get().doc.schema);
     set({
-      saveStatus: 'saved',
-      versions: versions.sort((a, b) => b.savedAt - a.savedAt),
+      saveStatus: 'saved', learned: Array.isArray(learned) ? learned : [], projects: await listProjects(),
       pins: { A: pins.find((p) => p.slot === 'A') ?? null, B: pins.find((p) => p.slot === 'B') ?? null },
     });
-  } catch { set({ saveStatus: 'error' }); }
+    await refreshProjects();
+    if (opened.note) notify(opened.note);
+  } catch (e) { set({ saveStatus: 'error', saveProblem: e instanceof Error && e.message ? e.message : 'This browser does not allow local storage here.' }); }
 
   useStore.subscribe((s, p) => {
-    if (s.draft !== p.draft && s.draft && s.draft !== s.doc && s.section.status !== 'stale' && s.section.result) {
+    if (s.draft !== p.draft && s.draft && s.draft !== s.doc && s.section.status !== 'stale' && (s.section.result || s.section.status === 'solving')) {
       // The shape on screen no longer matches the solution: drop the field at once.
       client.invalidate();
       set({ section: { ...s.section, status: 'stale', field: null, lines: null }, probe: null });
       return;
     }
-    const inputs = s.doc !== p.doc || s.stationY !== p.stationY || s.pose !== p.pose || s.panels !== p.panels
-      || (p.draft !== null && s.draft === null) || (s.mode !== p.mode && wantsSolve(s));
+    const moved = s.doc !== p.doc || (p.draft !== null && s.draft === null);
+    const inputs = moved || s.stationY !== p.stationY || s.pose !== p.pose || s.panels !== p.panels || (s.mode !== p.mode && wantsSolve(s));
     if (inputs) {
-      if (s.section.result && s.section.status !== 'stale' && s.mode === p.mode) {
+      const same = s.mode !== p.mode && !moved && s.stationY === p.stationY && s.pose === p.pose && s.panels === p.panels;
+      if (!same && s.section.status !== 'stale' && s.section.status !== 'idle') {
         client.invalidate();
-        set({ section: { ...s.section, status: 'stale', field: null, lines: null } });
+        set({ section: { ...s.section, status: 'stale', field: null, lines: null }, probe: null });
       }
-      if (wantsSolve(s)) solveNow();
+      if (wantsSolve(s)) solveSoon(moved && s.mode === 'design' ? SETTLE : 0);
     }
     if (s.rake !== p.rake) retrace();
-    if (s.doc !== p.doc || s.stationY !== p.stationY || s.pose !== p.pose || s.speedKmh !== p.speedKmh || s.panels !== p.panels || s.keepSlots !== p.keepSlots) {
-      if (s.saveStatus === 'saved') set({ saveStatus: 'saving' });
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => void saveNow(), 350);
-    }
+    if (s.project?.id === p.project?.id && (s.doc !== p.doc || s.stationY !== p.stationY || s.pose !== p.pose || s.speedKmh !== p.speedKmh || s.panels !== p.panels || s.keepSlots !== p.keepSlots)) queueSave();
+    if (s.doc !== p.doc && s.compare.cases && !s.compare.outdated) set({ compare: { ...s.compare, outdated: true } });
+    if (s.learned !== p.learned) void db.put('kv', 'learned', s.learned).catch(() => undefined);
     for (const slot of ['A', 'B'] as const)
       if (s.pins[slot] !== p.pins[slot]) void (s.pins[slot] ? db.put('pins', slot, s.pins[slot]) : db.remove('pins', slot)).catch(() => notify('Pins could not be stored in this browser.', 'warning'));
   });
+  solveNow();
 }

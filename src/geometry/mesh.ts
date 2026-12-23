@@ -20,6 +20,46 @@ export type Tessellation = 'drag' | 'render' | 'analysis';
 
 export interface Loop { p: Vec3[]; n: Vec3[] }
 
+/**
+ * The triangulator leaves out rim points on straight runs, which would open a crack against the neighbouring
+ * strip. Put them back: a triangle that spans several rim points is split into a fan over them.
+ */
+function keepRim(tris: number[][], points: Vec3[]): number[][] {
+  const m = points.length;
+  const used = new Uint8Array(m);
+  const uses = new Map<number, number>();
+  const edge = (a: number, b: number) => Math.min(a, b) * m + Math.max(a, b);
+  for (const t of tris) for (let k = 0; k < 3; k++) { used[t[k]] = 1; const e = edge(t[k], t[(k + 1) % 3]); uses.set(e, (uses.get(e) ?? 0) + 1); }
+  const between = (a: number, b: number): number[] | null => {
+    for (const d of [1, m - 1]) {
+      const run: number[] = [];
+      let i = (a + d) % m;
+      while (i !== b && !used[i]) { run.push(i); i = (i + d) % m; }
+      if (i === b) return run;
+    }
+    return null;
+  };
+  const out: number[][] = [];
+  for (const t of tris) {
+    let queue = [t];
+    for (let k = 0; k < 3; k++) {
+      const [a, b] = [t[k], t[(k + 1) % 3]];
+      if (uses.get(edge(a, b)) !== 1) continue;
+      const run = between(a, b);
+      if (!run?.length) continue;
+      queue = queue.flatMap((q) => {
+        const j = q.findIndex((v, n) => v === a && q[(n + 1) % 3] === b);
+        if (j < 0) return [q];
+        const c = q[(j + 2) % 3];
+        const chain = [a, ...run, b];
+        return chain.slice(1).map((v, n) => [chain[n], v, c]);
+      });
+    }
+    out.push(...queue);
+  }
+  return out;
+}
+
 export class MeshBuilder {
   private pos: number[] = [];
   private nor: number[] = [];
@@ -65,10 +105,12 @@ export class MeshBuilder {
       }
   }
   /** Fill a planar loop. (u,v) are the planar coordinates used for triangulation. */
-  fill(points: Vec3[], normal: Vec3, planar: (p: Vec3) => [number, number]): void {
+  fill(loop: Vec3[], normal: Vec3, planar: (p: Vec3) => [number, number]): void {
+    // An inset corner can shrink to one point. Repeats confuse the triangulator and carry no shape.
+    const points = loop.filter((p, i) => { const q = loop[(i + loop.length - 1) % loop.length]; return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 1e-6; });
     const pts2 = points.map((p) => new Vector2(...planar(p)));
     const ids = points.map((p, i) => this.vertex(p, normal, pts2[i].x, pts2[i].y));
-    for (const [a, b, c] of ShapeUtils.triangulateShape(pts2, [])) {
+    for (const [a, b, c] of keepRim(ShapeUtils.triangulateShape(pts2, []), points)) {
       const [pa, pb, pc] = [points[a], points[b], points[c]];
       const e1: Vec3 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
       const e2: Vec3 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];

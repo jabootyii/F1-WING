@@ -93,6 +93,16 @@ const PATHS: Record<string, ReactNode> = {
   inspector: <><rect x="3" y="4" width="14" height="12" /><path d="M12 4v12" /></>,
   play: <path d="M7 5l8 5-8 5z" />,
   pause: <path d="M7.500 5v10M12.500 5v10" />,
+  undo: <path d="M4.500 8.500h7.500a3.700 3.700 0 0 1 0 7.400H8M7.500 5 4 8.500 7.500 12" />,
+  redo: <path d="M15.500 8.500H8a3.700 3.700 0 0 0 0 7.400h4M12.500 5 16 8.500 12.500 12" />,
+  up: <path d="M5.500 12.500 10 8l4.500 4.500" />,
+  down: <path d="M5.500 7.500 10 12l4.500-4.500" />,
+  shape: <path d="M5 3.500l9.500 6.200-4.300 1-2.300 4z" />,
+  section: <><path d="M2.500 9c3.500-4.500 10-3.500 15 1.500-5 .800-11 2.500-15-1.500z" /><circle cx="8" cy="6.500" r="1.200" fill="currentColor" stroke="none" /><circle cx="11" cy="12" r="1.200" fill="currentColor" stroke="none" /></>,
+  span: <><path d="M2.500 6.500c5 3 10 3 15 0M2.500 10.500c5 3 10 3 15 0" /><path d="M6 5v9M10 6v9M14 5v9" strokeOpacity=".6" /></>,
+  mechanism: <><circle cx="14" cy="7" r="1.800" /><path d="M3 12.500l9.500-4.500M4 7.500 12.200 7" /><path d="M5.500 10.500c-.400-.800-.500-1.300-.4-2" /></>,
+  add: <path d="M10 4v12M4 10h12" />,
+  check: <path d="M4.500 10.500l3.500 3.500 7.500-8" />,
   close: <path d="M5.500 5.500l9 9M14.500 5.500l-9 9" />,
 };
 export const Icon = ({ name }: { name: keyof typeof PATHS | string }) => (

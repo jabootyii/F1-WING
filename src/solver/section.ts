@@ -28,10 +28,38 @@ export type SectionPlan =
   | { ok: true; request: SectionRequest }
   | { ok: false; reason: string; nearestCleanY: number | null };
 
+/**
+ * The panel method needs smooth flow leaving each sharp trailing edge downstream. This is the largest
+ * angle between the free stream and the trailing-edge bisector for which that is assumed. Beyond it
+ * the edge faces up, down or upstream, real flow separates, and a Kutta condition would invent a load.
+ */
+export const KUTTA_LIMIT_DEG = 80;
+
+/** Direction in which the trailing edge points, degrees from the free stream. */
+export function trailingDirection(e: SectionElement): number {
+  const c = e.contour;
+  const n = c.length;
+  const a = [c[0] - c[2], c[1] - c[3]];
+  const b = [c[n - 2] - c[n - 4], c[n - 1] - c[n - 3]];
+  const [la, lb] = [Math.hypot(a[0], a[1]), Math.hypot(b[0], b[1])];
+  return (Math.atan2(a[1] / la + b[1] / lb, a[0] / la + b[0] / lb) * 180) / Math.PI;
+}
+
+export function kuttaProblem(elements: SectionElement[]): string | null {
+  for (const e of elements) {
+    const d = trailingDirection(e);
+    if (Math.abs(d) > KUTTA_LIMIT_DEG)
+      return `${e.label}'s trailing edge points ${Math.abs(d).toFixed(0)}° away from the outflow, so the smooth-departure (Kutta) condition no longer describes it. No 2D load is calculated for this pose. The mechanism preview stays available.`;
+  }
+  return null;
+}
+
 /** Cut the evaluated geometry and build a content-addressed solver request. */
 export function planSection(ev: EvaluatedAssembly, y: number, pose: PoseName, panels: number): SectionPlan {
   const cut = cutStation(ev, y, pose, panels / 2);
   if (!cut.ok) return { ok: false, reason: cut.reason, nearestCleanY: cut.nearestCleanY };
+  const kutta = kuttaProblem(cut.elements);
+  if (kutta) return { ok: false, reason: kutta, nearestCleanY: null };
   const coarse = cutStation(ev, y, pose, panels / 4);
   const key = `${SOLVER.version}:${panels}:${hashCoordinates(cut.elements.map((e) => e.contour))}`;
   return { ok: true, request: { key, y, pose, panels, elements: cut.elements, coarse: coarse.elements } };

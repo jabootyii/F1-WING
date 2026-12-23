@@ -1,26 +1,40 @@
-import type { EndplatePart, PivotPart, PylonPart } from '../model/document';
+import { TILT_Z, type EndplatePart, type PivotPart, type PylonPart } from '../model/document';
+import { DEG } from '../core/units';
 import type { Vec3 } from '../core/frames';
 import { MeshBuilder, normalize, type Loop, type MeshData } from '../geometry/mesh';
 import { camberPoint, sectionPoint } from '../geometry/section';
-import type { Corner } from '../geometry/outline';
+import { outlineToContour, roundedOutline, type Corner } from '../geometry/outline';
 import { addCrownedPlate, addFastener, addRevolve, addSlab } from './solids';
 import type { EvaluatedBody, PartDefinition } from './registry';
 
 
+const contour = (corners: readonly Corner[]) => () => outlineToContour(roundedOutline(corners, 0, 6, 20));
+/** Lean a finished vertical plate about its hinge line. */
+const leaned = (m: MeshData, tilt: number, side: -1 | 1): MeshData => {
+  if (tilt === 0) return m;
+  const k = side * Math.tan(tilt * DEG);
+  for (let i = 0; i < m.positions.length; i += 3) {
+    m.positions[i + 1] += k * (m.positions[i + 2] - TILT_Z);
+    const n = normalize([m.normals[i], m.normals[i + 1], m.normals[i + 2] - k * m.normals[i + 1]]);
+    m.normals.set(n, i);
+  }
+  return m;
+};
 const once = <T>(fn: () => T): (() => T) => {
   let v: T | undefined;
   return () => (v ??= fn());
 };
 
-const solid = (
+export const solid = (
   base: Omit<EvaluatedBody, 'tessellate' | 'cut' | 'signature'>,
   build: () => MeshData,
+  outline?: () => Float64Array,
 ): EvaluatedBody => {
   const mesh = once(build);
   return {
     ...base,
     tessellate: mesh,
-    cut: (y) => (y >= base.span[0] && y <= base.span[1] ? { kind: 'hardware', bodyId: base.id, label: base.label } : null),
+    cut: (y) => (y >= base.span[0] && y <= base.span[1] ? { kind: 'hardware', bodyId: base.id, label: base.label, group: base.group, outline } : null),
     signature: () => mesh().positions,
   };
 };
@@ -33,13 +47,18 @@ export const endplateDefinition: PartDefinition<EndplatePart> = {
     const s = part.side;
     const yIn = s * part.innerY;
     const yOut = s * (part.innerY + part.thickness);
+    const lean = Math.tan(part.tilt * DEG);
+    const zs = part.outline.map((c) => c.z - TILT_Z);
+    const reach = [lean * Math.min(...zs), lean * Math.max(...zs), 0];
+    const ends = [s * (part.innerY + Math.min(...reach)), s * (part.innerY + part.thickness + Math.max(...reach))];
     const body = solid(
-      { id: `${part.id}/plate`, partId: part.id, patch: `rw_endplate_${s < 0 ? 'l' : 'r'}`, label: part.name, group: 'fixed', span: [Math.min(yIn, yOut), Math.max(yIn, yOut)] },
+      { id: `${part.id}/plate`, partId: part.id, patch: `rw_endplate_${s < 0 ? 'l' : 'r'}`, label: part.name, group: 'fixed', span: [Math.min(...ends), Math.max(...ends)] },
       () => {
         const b = new MeshBuilder();
-        addCrownedPlate(b, part.outline, { y: yIn, side: s, edge: part.edgeThickness, thickness: part.thickness, taper: part.taperWidth, near: 'carbon', far: 'carbon' });
-        return b.build();
+        addCrownedPlate(b, part.outline, { y: yIn, side: s, edge: part.edgeThickness, thickness: part.thickness, taper: part.taperWidth, near: 'carbon', far: 'carbon', rim: part.edge });
+        return leaned(b.build(), part.tilt, s);
       },
+      contour(part.outline),
     );
     const fasteners = solid(
       { id: `${part.id}/fasteners`, partId: part.id, patch: 'rw_accessory', label: `${part.name} fasteners`, group: 'fixed', span: [Math.min(yOut - s * 1.2, yOut + s), Math.max(yOut - s * 1.2, yOut + s)] },
@@ -52,7 +71,7 @@ export const endplateDefinition: PartDefinition<EndplatePart> = {
             addFastener(b, [x, yOut, z], [0, s, 0], p.chord > 160 ? 4.6 : 3.4);
           }
         }
-        return b.build();
+        return leaned(b.build(), part.tilt, s);
       },
     );
     return [body, fasteners];
@@ -137,6 +156,23 @@ export const pylonDefinition: PartDefinition<PylonPart> = {
         b.fill(end.p, d1, planar(d1));
         return b.build();
       },
+      () => {
+        // Blade silhouette: the centreline offset by half its depth on both sides.
+        const a: number[] = [];
+        const c: number[] = [];
+        for (let i = 0; i < n - 1; i++) for (let k = 0; k < 5 + (i === n - 2 ? 1 : 0); k++) {
+          const t = k / 5;
+          const q = [path[Math.max(0, i - 1)], path[i], path[i + 1], path[Math.min(n - 1, i + 2)]];
+          const v = (key: 'x' | 'z' | 'w', tt: number) => catmull(q[0][key], q[1][key], q[2][key], q[3][key], tt);
+          const dx = v('x', t + 0.01) - v('x', t - 0.01);
+          const dz = v('z', t + 0.01) - v('z', t - 0.01);
+          const l = Math.hypot(dx, dz) || 1;
+          const w = v('w', t) / 2;
+          a.push(v('x', t) - (dz / l) * w, v('z', t) + (dx / l) * w);
+          c.unshift(v('x', t) + (dz / l) * w, v('z', t) - (dx / l) * w);
+        }
+        return Float64Array.from([...a, ...c, a[0], a[1]]);
+      },
     );
     const pad = solid(
       { id: `${part.id}/mount`, partId: part.id, patch: 'rw_pylon', label: `${part.name} mount`, group: 'fixed', span: [part.y - 13, part.y + 13] },
@@ -172,6 +208,12 @@ export const pylonDefinition: PartDefinition<PylonPart> = {
         for (const dx of [-43, 43]) addFastener(b, [mx + dx, part.y, surface(mx + dx, part.y) + H * 0.93], [0, 0, 1], 4);
         return b.build();
       },
+      () => {
+        const xs = Array.from({ length: 9 }, (_, i) => mx - 54 + (108 * i) / 8);
+        const top = [...xs].reverse().flatMap((x) => [x, surface(x, part.y) + 4]);
+        const low = xs.flatMap((x) => [x, surface(x, part.y) - 2]);
+        return Float64Array.from([...low, ...top, low[0], low[1]]);
+      },
     );
     const foot = path[0];
     const corners: Corner[] = [
@@ -185,6 +227,7 @@ export const pylonDefinition: PartDefinition<PylonPart> = {
         addSlab(b, corners, part.y, 34, 2, 'titanium');
         return b.build();
       },
+      contour(corners),
     );
     return [sweep, pad, base];
   },
@@ -192,40 +235,63 @@ export const pylonDefinition: PartDefinition<PylonPart> = {
 
 /* ------------------------------------------------------- hinge rib and pivot */
 
+/**
+ * Counter-clockwise outline of equal circles joined by their outer tangents. Only the convex hull of
+ * the centres matters, so links and an axis in any arrangement give a valid plate.
+ */
+export function hullOutline(points: readonly [number, number][], g: number): Corner[] {
+  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o: [number, number], a: [number, number], b: [number, number]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = (list: [number, number][]) => {
+    const h: [number, number][] = [];
+    for (const p of list) { while (h.length > 1 && cross(h[h.length - 2], h[h.length - 1], p) <= 1e-9) h.pop(); h.push(p); }
+    h.pop();
+    return h;
+  };
+  const hull = [...half(sorted), ...half([...sorted].reverse())];
+  const n = hull.length;
+  if (n < 3) {
+    // Two centres, or several in one line: a straight bar with rounded ends.
+    const a = sorted[0];
+    const b = sorted[sorted.length - 1];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const t = l > 1 ? [(b[0] - a[0]) / l, (b[1] - a[1]) / l] : [1, 0];
+    const at = (p: [number, number], s: number, q: number): Corner => ({ x: p[0] + (t[0] * s - t[1] * q) * g, z: p[1] + (t[1] * s + t[0] * q) * g, r: g * 0.98 });
+    return [at(a, -1, -1), at(b, 1, -1), at(b, 1, 1), at(a, -1, 1)];
+  }
+  return hull.map((p, i) => {
+    const q0 = hull[(i + n - 1) % n];
+    const q1 = hull[(i + 1) % n];
+    const a = normalize([p[0] - q0[0], p[1] - q0[1], 0]);
+    const c = normalize([q1[0] - p[0], q1[1] - p[1], 0]);
+    const turn = Math.atan2(a[0] * c[1] - a[1] * c[0], a[0] * c[0] + a[1] * c[1]);
+    // A sharp corner would shoot far past its circle, so the mitre is capped.
+    const k = Math.min(2.2, Math.tan(turn / 2));
+    return { x: p[0] + (a[1] + a[0] * k) * g, z: p[1] + (-a[0] + a[1] * k) * g, r: g };
+  });
+}
+
 export const pivotDefinition: PartDefinition<PivotPart> = {
   kind: 'pivot',
   evaluate(part, ctx) {
     const { motion } = ctx;
     const s = part.side;
-    const yRib = s * (motion.movableToAbsY - part.ribThickness / 2 - 0.4);
     const trim = ctx.trimAbsY(s);
+    const yRib = s * (Math.min(motion.movableToAbsY, trim) - part.ribThickness / 2 - 0.4);
+    const pts = part.links.map((l) => camberPoint(ctx.loft(l.elementId).paramsAt(yRib), l.chordFraction));
+    const outline = hullOutline([...pts, [motion.axisX, motion.axisZ]], part.ribMargin);
     const rib = solid(
-      { id: `${part.id}/rib`, partId: part.id, patch: 'rw_accessory', label: `${part.name} rib`, group: 'moving', span: [yRib - part.ribThickness / 2, yRib + part.ribThickness / 2] },
+      { id: `${part.id}/rib`, partId: part.id, patch: 'rw_accessory', label: `${part.name} rib`, group: 'moving', span: [Math.min(yRib - part.ribThickness / 2, yRib + part.ribThickness / 2), Math.max(yRib - part.ribThickness / 2, yRib + part.ribThickness / 2)] },
       () => {
-        const pts = part.links.map((l) => camberPoint(ctx.loft(l.elementId).paramsAt(yRib), l.chordFraction));
-        pts.push([motion.axisX, motion.axisZ]);
-        const g = part.ribMargin;
-        // Counter-clockwise hull of equal circles around the links and the pivot.
-        const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
-        const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
-        const order = [...pts].sort((a, b) => Math.atan2(a[1] - cz, a[0] - cx) - Math.atan2(b[1] - cz, b[0] - cx));
-        const n = order.length;
-        const grown: Corner[] = order.map((p, i) => {
-          const q0 = order[(i + n - 1) % n];
-          const q1 = order[(i + 1) % n];
-          const a = normalize([p[0] - q0[0], p[1] - q0[1], 0]);
-          const c = normalize([q1[0] - p[0], q1[1] - p[1], 0]);
-          const turn = Math.atan2(a[0] * c[1] - a[1] * c[0], a[0] * c[0] + a[1] * c[1]);
-          const k = Math.tan(turn / 2);
-          return { x: p[0] + (a[1] + a[0] * k) * g, z: p[1] + (-a[0] + a[1] * k) * g, r: g };
-        });
         const b = new MeshBuilder();
-        addSlab(b, grown, yRib, part.ribThickness, 0.7, 'titanium');
+        addSlab(b, outline, yRib, part.ribThickness, 0.7, 'titanium');
         return b.build();
       },
+      contour(outline),
     );
-    const y0 = s * motion.fixedFromAbsY;
-    const reach = trim - motion.fixedFromAbsY;
+    const from = Math.min(motion.fixedFromAbsY, trim - 2);
+    const y0 = s * from;
+    const reach = trim - from;
     const boss = solid(
       { id: `${part.id}/boss`, partId: part.id, patch: 'rw_accessory', label: `${part.name} boss`, group: 'fixed', span: [Math.min(y0, s * trim), Math.max(y0, s * trim)] },
       () => {

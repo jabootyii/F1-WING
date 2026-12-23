@@ -1,5 +1,5 @@
-import type { DesignDocument, Part } from './document';
-import { DESIGN_SCHEMA, STATION_KEYS } from './document';
+import type { DesignDocument, EdgeTreatment, MotionPreset, Part, SectionFamily, StationValues } from './document';
+import { DESIGN_SCHEMA, stationKeys } from './document';
 import { SEED, installedSeedDocument, type Seed } from './seed';
 import { canonicalJson, hashJson } from '../core/hash';
 
@@ -22,32 +22,34 @@ const str = (v: unknown, path: string, max = 400): string =>
 const num = (v: unknown, path: string, lo = -1e5, hi = 1e5): number =>
   (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : fail(path, `expected a number from ${lo} to ${hi}`));
 const bool = (v: unknown, path: string): boolean => (typeof v === 'boolean' ? v : fail(path, 'expected true or false'));
+const oneOf = <T extends string>(v: unknown, path: string, options: readonly T[]): T => (options.includes(v as T) ? (v as T) : fail(path, `expected one of ${options.join(', ')}`));
 const sideOf = (v: unknown, path: string): -1 | 1 => (v === -1 || v === 1 ? v : fail(path, 'expected -1 or 1'));
 
 function part(v: unknown, path: string): Part {
   const o = obj(v, path);
   const base = { id: str(o.id, `${path}.id`), name: str(o.name, `${path}.name`) };
   if (!/^[a-z0-9-]{1,40}$/i.test(base.id)) fail(`${path}.id`, 'use letters, digits and hyphens');
-  const values = (q: unknown, p: string) => {
+  const values = (q: unknown, p: string, f: SectionFamily) => {
     const s = obj(q, p);
-    return Object.fromEntries(STATION_KEYS.map((k) => [k, num(s[k], `${p}.${k}`)])) as Record<(typeof STATION_KEYS)[number], number>;
+    return Object.fromEntries(stationKeys(f).map((k) => [k, num(s[k], `${p}.${k}`)])) as StationValues;
   };
   switch (o.kind) {
     case 'wing-element': {
       const origin = obj(o.origin, `${path}.origin`);
+      const section = oneOf<SectionFamily>(o.section, `${path}.section`, ['analytic', 'cubic']);
       const stations = arr(o.stations, `${path}.stations`).map((s, i) => {
         const p = `${path}.stations[${i}]`;
         const q = obj(s, p);
-        const st = { id: str(q.id, `${p}.id`), y: num(q.y, `${p}.y`), v: values(q.v, `${p}.v`), m: values(q.m, `${p}.m`) };
+        const st = { id: str(q.id, `${p}.id`), y: num(q.y, `${p}.y`), v: values(q.v, `${p}.v`, section), m: values(q.m, `${p}.m`, section) };
         if (!(st.v.chord > 0)) fail(`${p}.v.chord`, 'chord must be positive');
-        if (!(st.v.thickness > 0)) fail(`${p}.v.thickness`, 'thickness must be positive');
+        if (section === 'analytic' && !((st.v.thickness ?? 0) > 0)) fail(`${p}.v.thickness`, 'thickness must be positive');
         return st;
       });
       if (stations.length < 2) fail(`${path}.stations`, 'needs at least two stations');
       for (let i = 1; i < stations.length; i++) if (!(stations[i].y > stations[i - 1].y)) fail(`${path}.stations[${i}].y`, 'stations must increase in Y');
       if (o.role !== 'mainplane' && o.role !== 'flap') fail(`${path}.role`, 'expected mainplane or flap');
       return {
-        ...base, kind: 'wing-element', role: o.role as 'mainplane' | 'flap',
+        ...base, kind: 'wing-element', role: o.role as 'mainplane' | 'flap', section,
         origin: { x: num(origin.x, `${path}.origin.x`), z: num(origin.z, `${path}.origin.z`) },
         stations, movableInboard: bool(o.movableInboard, `${path}.movableInboard`),
       };
@@ -57,6 +59,7 @@ function part(v: unknown, path: string): Part {
         ...base, kind: 'endplate', side: sideOf(o.side, `${path}.side`),
         innerY: num(o.innerY, `${path}.innerY`, 1, 2000), thickness: num(o.thickness, `${path}.thickness`, 0.5, 80),
         edgeThickness: num(o.edgeThickness, `${path}.edgeThickness`, 0.2, 80), taperWidth: num(o.taperWidth, `${path}.taperWidth`, 0, 300),
+        tilt: num(o.tilt, `${path}.tilt`, -30, 30), edge: oneOf<EdgeTreatment>(o.edge, `${path}.edge`, ['round', 'chamfer', 'square']),
         outline: arr(o.outline, `${path}.outline`, 60).map((c, i) => {
           const p = `${path}.outline[${i}]`;
           const q = obj(c, p);
@@ -85,6 +88,12 @@ function part(v: unknown, path: string): Part {
           return { elementId: str(q.elementId, `${p}.elementId`), chordFraction: num(q.chordFraction, `${p}.chordFraction`, 0, 1) };
         }),
       };
+    case 'gurney':
+      return {
+        ...base, kind: 'gurney', elementId: str(o.elementId, `${path}.elementId`),
+        height: num(o.height, `${path}.height`, 0.5, 60), thickness: num(o.thickness, `${path}.thickness`, 0.3, 10),
+        fromY: num(o.fromY, `${path}.fromY`, -3000, 3000), toY: num(o.toY, `${path}.toY`, -3000, 3000),
+      };
     default:
       return fail(`${path}.kind`, `unknown part kind ${JSON.stringify(o.kind)}`);
   }
@@ -103,11 +112,12 @@ export function parseDesign(value: unknown): DesignDocument {
   if (ids.size !== parts.length) fail('assembly.parts', 'part ids must be unique');
   const order = arr(a.elementOrder, 'assembly.elementOrder', 12).map((s, i) => str(s, `assembly.elementOrder[${i}]`));
   const elements = parts.filter((p) => p.kind === 'wing-element').map((p) => p.id);
-  if (order.length === 0 || order.length !== elements.length || order.some((id) => !elements.includes(id)) || new Set(order).size !== order.length)
+  if (order.length !== elements.length || order.some((id) => !elements.includes(id)) || new Set(order).size !== order.length)
     fail('assembly.elementOrder', 'must list every wing element exactly once');
   for (const p of parts) {
     if (p.kind === 'pylon' && !elements.includes(p.mount.elementId)) fail(`part ${p.id}`, 'is mounted to a missing element');
     if (p.kind === 'pivot' && p.links.some((l) => !elements.includes(l.elementId))) fail(`part ${p.id}`, 'links to a missing element');
+    if (p.kind === 'gurney' && !elements.includes(p.elementId)) fail(`part ${p.id}`, 'sits on a missing element');
   }
   const from = o.derivedFrom === null || o.derivedFrom === undefined ? null : obj(o.derivedFrom, 'derivedFrom');
   return {
@@ -117,7 +127,7 @@ export function parseDesign(value: unknown): DesignDocument {
     assembly: {
       id: str(a.id, 'assembly.id'), kind: 'rear-wing',
       frame: { x: num(frame.x, 'assembly.frame.x'), y: num(frame.y, 'assembly.frame.y'), z: num(frame.z, 'assembly.frame.z') },
-      halfSpan: num(a.halfSpan, 'assembly.halfSpan', 50, 3000),
+      halfSpan: num(a.halfSpan, 'assembly.halfSpan', 50, 3000), linked: bool(a.linked, 'assembly.linked'),
       spine: {
         tipRise: num(spine.tipRise, 'assembly.spine.tipRise', -1000, 1000),
         stations: arr(spine.stations, 'assembly.spine.stations').map((s, i) => {
@@ -130,9 +140,28 @@ export function parseDesign(value: unknown): DesignDocument {
       motion: {
         axisX: num(motion.axisX, 'motion.axisX'), axisZ: num(motion.axisZ, 'motion.axisZ'),
         movableToAbsY: num(motion.movableToAbsY, 'motion.movableToAbsY', 1), fixedFromAbsY: num(motion.fixedFromAbsY, 'motion.fixedFromAbsY', 1),
-        cornerAngle: num(motion.cornerAngle, 'motion.cornerAngle', -90, 90), straightAngle: num(motion.straightAngle, 'motion.straightAngle', -90, 90),
+        cornerAngle: num(motion.cornerAngle, 'motion.cornerAngle', -360, 360), straightAngle: num(motion.straightAngle, 'motion.straightAngle', -360, 360),
         durationMs: num(motion.durationMs, 'motion.durationMs', 0, 10_000),
+        preset: oneOf<MotionPreset>(motion.preset, 'motion.preset', ['seed', 'larger-opening', 'high-rotation', 'custom']),
       },
+    },
+  };
+}
+
+/** Stage 01 documents. The new fields state what those designs already were, so no shape changes. */
+function fromV1(o: Obj): Obj {
+  const a = obj(o.assembly, 'assembly');
+  const motion = obj(a.motion, 'assembly.motion');
+  const seed = SEED.motion;
+  const untouched = motion.axisX === seed.axisXR && motion.axisZ === seed.axisZ && motion.straightAngle === seed.straightAngleInXZ;
+  return {
+    ...o, schema: DESIGN_SCHEMA,
+    assembly: {
+      ...a, linked: true, motion: { ...motion, preset: untouched ? 'seed' : 'custom' },
+      parts: arr(a.parts, 'assembly.parts').map((p, i) => {
+        const q = obj(p, `assembly.parts[${i}]`);
+        return q.kind === 'wing-element' ? { ...q, section: 'analytic' } : q.kind === 'endplate' ? { ...q, tilt: 0, edge: 'round' } : q;
+      }),
     },
   };
 }
@@ -145,6 +174,7 @@ export function migrate(value: unknown): unknown {
     if (hashJson(value) !== hashJson(SEED)) throw new SchemaError('document', 'this seed differs from the frozen RW-01 seed');
     return installedSeedDocument(value as Seed);
   }
+  if (schema === 'strata.design.v1') return fromV1(value as Obj);
   return value;
 }
 

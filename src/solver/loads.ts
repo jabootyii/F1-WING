@@ -26,6 +26,20 @@ export function unitLoads(sol: PanelSolution): UnitLoad[] {
   });
 }
 
+/** Streamwise position at which the vertical pressure force acts, mm. Null when it nearly cancels. */
+export function centreOfPressure(sol: PanelSolution): number | null {
+  let f = 0;
+  let m = 0;
+  let size = 0;
+  for (let p = 0; p < sol.n; p++) {
+    const d = -sol.cp[p] * sol.tx[p] * sol.len[p];
+    f += d;
+    m += d * sol.xc[p];
+    size += Math.abs(d);
+  }
+  return Math.abs(f) > 0.02 * size ? m / f : null;
+}
+
 export interface SectionLoads {
   q: number;
   /** N per metre of span. */

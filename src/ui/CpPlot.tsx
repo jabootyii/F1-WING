@@ -13,14 +13,16 @@ export interface PlotSeries {
 
 export interface PlotProbe { series: number; panel: number }
 
-const RANGES = [2, 3, 4, 6, 8, 12, 18];
+/** The axis starts at −6 for every result, so Corner and Straight curves can be compared by eye. It widens only for a stronger peak. */
+export const CP_AXIS = [6, 9, 12, 18, 30];
+export const cpAxis = (peak: number): number => CP_AXIS.find((r) => r >= peak * 1.04) ?? Math.ceil(peak);
 
 export function CpPlot(props: {
   series: PlotSeries[]; left: number; width: number; height: number;
   toX: (xr: number) => number; fromX: (px: number) => number;
-  probe: PlotProbe | null; onProbe: (p: PlotProbe | null) => void; stale: boolean; selected: string | null;
+  probe: PlotProbe | null; onProbe: (p: PlotProbe | null) => void; selected: string | null;
 }) {
-  const { series, left, width, height, toX, fromX, probe, onProbe, stale, selected } = props;
+  const { series, left, width, height, toX, fromX, probe, onProbe, selected } = props;
   const ref = useRef<SVGSVGElement>(null);
   const top = 14;
   const bottom = 26;
@@ -28,7 +30,7 @@ export function CpPlot(props: {
   const peak = useMemo(() => {
     let m = 0;
     for (const s of series) for (const c of s.result.solution.cp) m = Math.max(m, -c);
-    return RANGES.find((r) => r >= m * 1.04) ?? Math.ceil(m);
+    return cpAxis(m);
   }, [series]);
   const yOf = (cp: number) => top + ((peak + cp) / (peak + 1)) * inner;
   const kx = toX(1) - toX(0);
@@ -50,7 +52,7 @@ export function CpPlot(props: {
   }), [series, peak, inner]);
 
   const yTicks: number[] = [];
-  const stepY = peak <= 3 ? 1 : peak <= 8 ? 2 : 4;
+  const stepY = peak <= 6 ? 2 : peak <= 9 ? 3 : peak <= 12 ? 4 : 6;
   for (let v = 0; v <= peak; v += stepY) yTicks.push(-v);
   yTicks.push(1);
   const xr0 = fromX(left);
@@ -78,7 +80,7 @@ export function CpPlot(props: {
   const pr = probe && series[probe.series] ? { s: series[probe.series], p: probe.panel } : null;
   return (
     <svg
-      ref={ref} className={stale ? 'cp-plot stale' : 'cp-plot'} width={width} height={height} viewBox={`${left} 0 ${width} ${height}`}
+      ref={ref} className="cp-plot" width={width} height={height} viewBox={`${left} 0 ${width} ${height}`}
       role="img" aria-label="Surface pressure coefficient against streamwise position" tabIndex={0}
       onPointerMove={hit} onPointerLeave={() => onProbe(null)}
       onKeyDown={(e) => {

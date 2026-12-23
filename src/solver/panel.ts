@@ -57,7 +57,7 @@ export interface PanelDiagnostics {
 }
 
 export class PanelError extends Error {
-  constructor(readonly code: 'degenerate' | 'self-intersection' | 'intersection' | 'under-resolved' | 'singular', message: string) {
+  constructor(readonly code: 'degenerate' | 'self-intersection' | 'intersection' | 'under-resolved' | 'singular' | 'kutta', message: string) {
     super(message);
     this.name = 'PanelError';
   }
@@ -198,6 +198,8 @@ export function solvePanels(contours: PanelContour[]): PanelSolution {
   }
   let kutta = 0;
   for (const e of lift) kutta = Math.max(kutta, Math.abs(vt[offsets[e]] + vt[offsets[e + 1] - 1]));
+  // Both surfaces must run towards the trailing edge there. If not, the imposed condition is a fiction.
+  for (const e of lift) if (!(vt[offsets[e]] <= 1e-9 && vt[offsets[e + 1] - 1] >= -1e-9)) throw new PanelError('kutta', `The solved flow does not leave the trailing edge of ${contours[e].id}, so the result is not used`);
   let sourceFlux = 0;
   contours.forEach((c, e) => {
     let q = 0;
