@@ -201,8 +201,8 @@ export function FlowPane(props: {
           return (
             <g key={g.to} className="gap">
               <path className="gap-arrow" d={`M${a[0]} ${a[1]}L${b[0]} ${b[1]}${tip(a, 1)}${tip(b, -1)}`} />
-              <path className="leader" d={`M${mx} ${my - 4}V${up + 5}`} />
-              <text x={mx} y={up} textAnchor="middle" data-testid={i === 0 ? `gap-${c.key}` : undefined}>{fmt(g.gap, 1)} mm</text>
+              {l < 60 && <path className="leader" d={`M${mx} ${my - 4}V${up + 5}`} />}
+              <text x={l < 60 ? mx : mx + 12} y={l < 60 ? up : (a[1] + b[1]) / 2 + 4} textAnchor={l < 60 ? 'middle' : 'start'} data-testid={i === 0 ? `gap-${c.key}` : undefined}>{fmt(g.gap, 1)} mm</text>
             </g>
           );
         })}

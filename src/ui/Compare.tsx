@@ -234,7 +234,7 @@ export function ComparePanel() {
           })}
           <tr className="total"><th scope="row">Section</th><td>{la ? fmt(la.downforce) : '…'}</td><td>{lb ? fmt(lb.downforce) : '…'}</td><td>{delta !== null ? signed(delta) : ''}</td><td>{la && lb ? pct(la.downforce, lb.downforce) : ''}</td></tr>
           <tr><th scope="row">Coefficient</th><td>{la?.coefficient != null ? fmt(la.coefficient, 3) : ''}</td><td>{lb?.coefficient != null ? fmt(lb.coefficient, 3) : ''}</td><td>{la?.coefficient != null && lb?.coefficient != null ? signed(lb.coefficient - la.coefficient, 3) : ''}</td><td /></tr>
-          {ga.gaps.map((g, i) => { const h = gb.gaps[i]; return h && <tr key={g.to}><th scope="row">Slot {i + 1}, mm</th><td>{fmt(g.gap, 2)}</td><td>{fmt(h.gap, 2)}</td><td>{signed(h.gap - g.gap, 2)}</td><td>{signed(((h.gap - g.gap) / g.gap) * 100, 0)}%</td></tr>; })}
+          {ga.gaps.map((g, i) => { const h = gb.gaps[i]; return h && <tr key={g.to}><th scope="row">Slot {i + 1}, mm</th><td>{fmt(g.gap, 2)}</td><td>{fmt(h.gap, h.gap < 100 ? 2 : 1)}</td><td>{signed(h.gap - g.gap, h.gap < 100 ? 2 : 1)}</td><td>{h.gap < 10 * g.gap ? `${signed(((h.gap - g.gap) / g.gap) * 100, 0)}%` : `${(h.gap / g.gap).toFixed(0)}×`}</td></tr>; })}
           {ga.cut.elements.slice(1).map((e) => { const o = gb.cut.elements.find((k) => k.elementId === e.elementId); return o && Math.abs(o.angle - e.angle) > 0.005 ? <tr key={`a${e.elementId}`}><th scope="row">{e.label}, °</th><td>{fmt(e.angle, 1)}</td><td>{fmt(o.angle, 1)}</td><td>{signed(o.angle - e.angle, 1)}</td><td /></tr> : null; })}
         </tbody>
       </table>

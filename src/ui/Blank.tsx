@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { get, set, useStore } from '../store/store';
 import { commit, learn, notify, setTool, setView } from '../store/actions';
-import { addMainplane } from '../model/construct';
+import { addMainplane, MAINPLANE_ID } from '../model/construct';
 import { LIMITS } from '../model/commands';
 import { PROFILE_ENVELOPE as E } from '../geometry/checks';
 import { NumberField } from './controls';
@@ -17,7 +17,7 @@ function create(q: { x: number; z: number; chord: number; incidence: number }, s
   learn('chord');
   setTool('section');
   setView('hero');
-  set({ selectedId: 'mainplane', sketch });
+  set({ selectedId: MAINPLANE_ID, sketch });
   notify(sketch ? 'Mainplane created. Draw its curves in the section editor.' : 'Mainplane created with a starter section. Drag a curve handle to shape it.');
 }
 

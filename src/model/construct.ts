@@ -73,19 +73,21 @@ const nextId = (doc: DesignDocument, base: string): [string, number] => {
 };
 
 export interface MainplaneInput { x: number; z: number; chord: number; incidence: number; section?: CubicValues }
+export const MAINPLANE_ID = 'main';
 export function addMainplane(doc: DesignDocument, q: MainplaneInput): DesignDocument {
   if (doc.assembly.elementOrder.length) return doc;
-  const part = newElement(doc, 'main', 'Mainplane', 'mainplane', { ...q, section: q.section ?? MAIN_SECTION });
-  return withAssembly(doc, { elementOrder: ['main'], parts: [part, ...doc.assembly.parts] });
+  const part = newElement(doc, MAINPLANE_ID, 'Mainplane', 'mainplane', { ...q, section: q.section ?? MAIN_SECTION });
+  return withAssembly(doc, { elementOrder: [MAINPLANE_ID], parts: [part, ...doc.assembly.parts] });
 }
 
+export const MAX_ELEMENTS = 8;
 export interface AddResult { doc: DesignDocument; id: string | null; message?: string }
 
 /** Add a flap behind the last element, or insert it after a chosen one. Later flaps re-seat behind it. */
 export function addFlap(doc: DesignDocument, after = doc.assembly.elementOrder.at(-1), slot: SlotTarget = DEFAULT_SLOT): AddResult {
   const order = doc.assembly.elementOrder;
   if (!after || !order.includes(after)) return { doc, id: null, message: 'Create the mainplane first.' };
-  if (order.length >= 8) return { doc, id: null, message: 'Eight elements is the most the section solver takes here.' };
+  if (order.length >= MAX_ELEMENTS) return { doc, id: null, message: 'Eight elements is the most the section solver takes here.' };
   const front = loftOf(doc, after).paramsAt(0);
   const [id, n] = nextId(doc, 'flap');
   const isFirst = order.indexOf(after) === 0;
@@ -126,7 +128,7 @@ export function duplicatePart(doc: DesignDocument, id: string): AddResult {
   if (!part) return { doc, id: null };
   if (!isWingElement(part)) return { doc, id: null, message: `${part.name} comes as a pair or belongs to one element. Add another from the parts menu.` };
   const order = doc.assembly.elementOrder;
-  if (order.length >= 8) return { doc, id: null, message: 'Eight elements is the most the section solver takes here.' };
+  if (order.length >= MAX_ELEMENTS) return { doc, id: null, message: 'Eight elements is the most the section solver takes here.' };
   const [nid, n] = nextId(doc, 'flap');
   const copy: WingElementPart = { ...part, id: nid, name: `Flap ${n}`, role: 'flap', stations: part.stations.map((s, i) => ({ ...s, id: `${nid}.s${i}`, v: { ...s.v }, m: { ...s.m } })) };
   const i = order.indexOf(id) + 1;

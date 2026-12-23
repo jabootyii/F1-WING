@@ -249,8 +249,8 @@ path.curve.pin-a { stroke-width: 1.5; }
 /* readout */
 .readout { position: absolute; top: 12px; width: 236px; display: grid; gap: 7px; padding: 11px 13px 7px; background: rgb(16 19 23 / 0.9); border-radius: 6px; z-index: 3; }
 .readout-state { display: grid; gap: 5px; }
-.readout.wide { width: 452px; grid-template-columns: 1fr 212px; gap: 4px 16px; }
-.readout.wide .readout-more { position: absolute; left: 13px; top: 57px; }
+.readout.wide { width: 486px; grid-template-columns: 236px 1fr; gap: 4px 18px; }
+.readout.wide .readout-more { position: absolute; left: 13px; top: 56px; }
 .readout.wide .readout-details, .readout.wide .readout-problem { grid-column: 1 / -1; }
 .readout.wide .readout-problem { padding-bottom: 5px; }
 .readout.wide.fallen .readout-more { display: none; }

@@ -127,7 +127,7 @@ interface LensShape { id: string; d: Float64Array; moving: boolean }
 function Lens(props: { title: string; shapes: LensShape[]; a: readonly number[]; b: readonly number[]; label: string; note?: string; width: number; height: number; overlap?: { from: number; to: number; z: number; text: string } }) {
   const { shapes, a, b, width: w, height: h, overlap } = props;
   const gap = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const want = Math.min(9, Math.max(1.2, (h * 0.42) / Math.max(4, gap)));
+  const want = Math.min(9, Math.max(0.3, (h * 0.42) / Math.max(4, gap)));
   const k = overlap ? Math.min(want, (w * 0.5) / Math.max(8, Math.abs(overlap.to - overlap.from))) : want;
   const cx = (a[0] + b[0]) / 2;
   const cz = (a[1] + b[1]) / 2;
@@ -138,7 +138,7 @@ function Lens(props: { title: string; shapes: LensShape[]; a: readonly number[];
   const [ux, uy] = l > 0.01 ? [(q[0] - p[0]) / l, (q[1] - p[1]) / l] : [0, 1];
   const s = Math.min(6, l * 0.4);
   const tip = (t: [number, number], f: number) => `M${t[0] + f * ux * s - uy * s * 0.5} ${t[1] + f * uy * s + ux * s * 0.5}L${t[0]} ${t[1]}L${t[0] + f * ux * s + uy * s * 0.5} ${t[1] + f * uy * s - ux * s * 0.5}`;
-  const bar = 10;
+  const bar = k < 2 ? 50 : 10;
   return (
     <figure className="lens" style={{ width: w }}>
       <svg width={w} height={h} role="img" aria-label={`${props.title}: ${props.label}`}>
@@ -146,7 +146,7 @@ function Lens(props: { title: string; shapes: LensShape[]; a: readonly number[];
         <path className="gap-arrow" d={`M${p[0]} ${p[1]}L${q[0]} ${q[1]}${tip(p, 1)}${tip(q, -1)}`} />
         <text x={Math.min(w - 8, Math.max(p[0], q[0]) + 9)} y={(p[1] + q[1]) / 2 + 4}>{props.label}</text>
         {overlap && (() => { const y = h - 32; const x0 = at(overlap.from, 0)[0]; const x1 = at(overlap.to, 0)[0]; return <g className="overlap"><path d={`M${x0} ${y - 5}v10M${x1} ${y - 5}v10M${x0} ${y}H${x1}`} /><path className="leader" d={`M${x0} ${at(0, overlap.z)[1]}V${y}M${x1} ${at(0, overlap.z)[1]}V${y}`} /><text x={(x0 + x1) / 2} y={y + 17} textAnchor="middle">{overlap.text}</text></g>; })()}
-        <g className="lens-bar"><path d={`M${w - 14 - bar * k} ${h - 10}h${bar * k}`} /><text x={w - 14 - (bar * k) / 2} y={h - 14} textAnchor="middle">10 mm</text></g>
+        <g className="lens-bar"><path d={`M${w - 14 - bar * k} ${h - 10}h${bar * k}`} /><text x={w - 14 - (bar * k) / 2} y={h - 14} textAnchor="middle">{bar} mm</text></g>
       </svg>
       <figcaption>{props.title}{props.note && <span>{props.note}</span>}</figcaption>
     </figure>

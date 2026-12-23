@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { get, useStore } from '../store/store';
 import { build, learn } from '../store/actions';
-import { addEndplates, addFlap, addGurney, addHinge, addMainplane, addPylons, type AddResult } from '../model/construct';
+import { addEndplates, addFlap, addGurney, addHinge, addMainplane, addPylons, MAINPLANE_ID, MAX_ELEMENTS, type AddResult } from '../model/construct';
 import { findPart, isWingElement, type DesignDocument } from '../model/document';
 import { Icon } from './controls';
 
@@ -17,8 +17,8 @@ function items(doc: DesignDocument, selected: string | null): Item[] {
   const pick = selected ? findPart(doc, selected) : undefined;
   const after = pick && isWingElement(pick) ? pick.id : undefined;
   return [
-    { id: 'mainplane', label: 'Mainplane', note: `${STARTER.chord} mm starter section`, off: elementOrder.length ? 'Already there' : null, run: (d) => ({ doc: addMainplane(d, STARTER), id: 'mainplane' }) },
-    { id: 'flap', label: 'Flap', note: after ? `Behind ${findPart(doc, after)?.name.toLowerCase()}` : 'Behind the last element, 10 mm slot', off: none ?? (elementOrder.length >= 6 ? 'Six elements is the limit' : null), run: (d) => addFlap(d, after) },
+    { id: 'mainplane', label: 'Mainplane', note: `${STARTER.chord} mm starter section`, off: elementOrder.length ? 'Already there' : null, run: (d) => ({ doc: addMainplane(d, STARTER), id: MAINPLANE_ID }) },
+    { id: 'flap', label: 'Flap', note: after ? `Behind ${findPart(doc, after)?.name.toLowerCase()}` : 'Behind the last element, 10 mm slot', off: none ?? (elementOrder.length >= MAX_ELEMENTS ? 'Eight elements is the limit' : null), run: (d) => addFlap(d, after) },
     { id: 'endplates', label: 'Endplates', note: 'A pair, fitted around the tips', off: none ?? (has('endplate') ? 'Already there' : null), run: addEndplates },
     { id: 'mounts', label: 'Mounts', note: 'Two swan-neck pylons', off: none ?? (has('pylon') ? 'Already there' : null), run: addPylons },
     { id: 'hinge', label: 'Hinge', note: 'Lets the flaps turn together', off: none ?? (elementOrder.length < 2 ? 'Needs a flap' : has('pivot') ? 'Already there' : null), run: addHinge },

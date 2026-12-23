@@ -365,7 +365,8 @@ function BottomStrip() {
     const t = setTimeout(() => setVisible(false), notice.action ? 9000 : 5200);
     return () => clearTimeout(t);
   }, [notice]);
-  const solve = blank ? 'No wing yet' : mode === 'compare' ? { idle: 'Nothing to solve', solving: 'Solving both sides', ready: 'Both sides solved' }[compare.status]
+  const solved = compare.cases?.filter((c) => c.result).length ?? 0;
+  const solve = blank ? 'No wing yet' : mode === 'compare' ? { idle: 'Nothing to solve', solving: 'Solving both sides', ready: solved === 2 ? 'Both sides solved' : solved === 1 ? 'One side solved' : 'Neither side solved' }[compare.status]
     : section.status === 'ready' && section.result ? `Solved in ${section.result.ms.toFixed(0)} ms, ${section.result.solution.n} panels`
       : { idle: 'Not solved', solving: `Solving, ${panels} panels per contour`, stale: 'Out of date', rejected: 'No solution at this cut', error: 'Solver error', ready: '' }[section.status];
   return (
