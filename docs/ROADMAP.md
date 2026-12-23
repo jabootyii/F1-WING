@@ -5,9 +5,25 @@ The master plan is `Strata-26-Master.md`. This file holds work orders that amend
 | Stage | State |
 |---|---|
 | 00, 01 | Built. The owner's review led to the Stage 02 revision |
-| 02 (revision 02A, 02B, 02C) | Built, waiting for review |
-| 03 | **Not started.** The work order below is stored as received |
+| 02 (revision 02A, 02B, 02C) | Built |
+| 03A, velocity cut plane | Built, waiting for review. A first part of Stage 03 only |
+| 03, everything below | **Open.** No 3D case has been meshed or run |
 | 04 and later | Not started |
+
+## What 03A leaves open
+
+03A delivers a viewer and two kinds of 2D data. It closes none of the requirements in the work order below. The same viewer is meant to carry them:
+
+| Requirement | State |
+|---|---|
+| Finite-wing 3D mesh and solver with slots, endplates and mounts, both positions | Open |
+| Steady mean field and integrated forces verified first | Open |
+| Seed rake, 3D streamlines, surface Cp, downstream cross-section | Open |
+| Signed vorticity in 1/s, Q surfaces in 1/s² | Open. Tunnel shows speed only |
+| Total downforce and drag in N, uncertainty | Open. No wing force is shown anywhere |
+| Time-resolved 3D wake in a separate transient job | Open |
+| Movable plane | Built for the 2D sources. Needs loaded slices for a volume |
+| Manifest that ties a field to its geometry | Built for one plane (`strata-field/1`) |
 
 ## Stage 03 work order
 

@@ -147,18 +147,21 @@ await withServer(async () => {
   await page.waitForFunction(() => window.__strata.get().tunnel.run.status !== 'loading');
   if (await page.evaluate(() => window.__strata.get().tunnel.run.status) === 'ready') {
     await settle(page);
+    // Counted where the field is handed to the renderer. A timer would miss snapshots while a frame is drawn.
     out.tunnel.playback = await page.evaluate(() => new Promise((done) => {
       const a = window.__strata;
-      let [seen, last, skipped] = [0, a.get().tunnel.frame, 0];
+      const v = a.vp;
       const n = a.get().tunnel.run.loaded.frames.length;
-      const t = performance.now();
+      const log = [];
+      const show = v.setTunnelField;
+      v.setTunnelField = (f) => { log.push([a.get().tunnel.frame, v.stats.frames, performance.now()]); show.call(v, f); };
       a.tunnel.play();
-      const w = () => {
-        const f = a.get().tunnel.frame;
-        if (f !== last) { seen++; skipped += ((f - last + n) % n) - 1; last = f; }
-        if (performance.now() - t < 6000) setTimeout(w, 5); else { a.tunnel.stop(); done({ snapshotsPerSecond: +(seen / 6).toFixed(1), asked: 10, skipped }); }
-      };
-      w();
+      setTimeout(() => {
+        a.tunnel.stop();
+        v.setTunnelField = show;
+        const pairs = log.slice(1).map((q, i) => [log[i], q]);
+        done({ asked: 10, snapshotsPerSecond: +(pairs.length / ((log[log.length - 1][2] - log[0][2]) / 1000)).toFixed(1), leftOut: pairs.filter(([p, q]) => q[0] !== (p[0] + 1) % n).length, notDrawn: pairs.filter(([p, q]) => q[1] === p[1]).length });
+      }, 6000);
     }));
   }
   await page.getByRole('radio', { name: 'Design', exact: true }).click(); await page.waitForTimeout(200); await settle(page);

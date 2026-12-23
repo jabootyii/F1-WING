@@ -81,13 +81,46 @@ Steady, incompressible, inviscid, two-dimensional flow in an unbounded plane.
 ### Load arrow and comparison
 
 - The arrow starts at the centre of pressure and is 10 mm long in model scale for every 100 N/m, in every view and design. An arrow that would leave the view is shortened and carries a break mark.
-- Compare modes freezes the design, station, speed, density and panel count. Both sides use one camera, one set of streamline seeds, and fixed scales: speed 0 to 2.5 times the free stream, Cp −2 to 1. Values beyond them take the end colour, and the legend says so.
+- Compare modes freezes the design, station, speed, density and panel count. Both sides use one camera, one set of streamline seeds, and fixed scales. Speed uses the scale and colours set in Tunnel, Cp runs from −2 to 1. Neither is fitted to a result.
 - A percentage is given only when the first load exceeds 2 % of ½ρU² times the reference length. Otherwise it reads n/a.
 - Pressure curves use each element's own chord coordinate, from its nose to its trailing edge.
 
 ### Limits
 
 What it cannot show: drag, boundary layers, separation and stall, slot viscous effects, tip vortices, endplate or car influence, ground effect, and total wing load. Downforce per metre must not be multiplied by the span to estimate a wing.
+
+## Tunnel plane
+
+One opaque plane parallel to the flow, at the chosen station, coloured by velocity magnitude. It has two sources that never mix.
+
+### Steady section
+
+- The numbers are the coupled solution above, evaluated point by point in the solver's worker on three nested regular grids: 12 mm over the plane, 4 mm near the wing, and at most 1.25 mm or an eighth of the narrowest slot around the solids. The plane is 1600 × 900 mm with the wing near its upstream third, the same for both positions and every station.
+- Both velocity components go to the graphics card as 32-bit numbers. The shader interpolates components, takes the magnitude, and only then looks up the colour. The probe runs the same arithmetic on the same numbers.
+- Nodes inside a solid carry no data and no weight, so a slot is coloured only by air in that slot. Where a solid is thinner than the grid, near each trailing edge, the mid-line of the solid divides the cell, and air above is never averaged with air below.
+- Solver samples, plane, clipped mesh, outline and probe all go through the one design-to-scene transform. Nothing has an offset of its own.
+- A request names design, station, position and panel count. A change stops the running evaluation within 30 ms, and an answer to an older request is dropped. Moving the camera asks for nothing.
+- The far half is clipped at the plane. The near half fades within 16° of the square side view and is gone at 5°. Mounts take no part in a 2D cut and are hidden unless asked for.
+- The field is steady and inviscid. It has no wake and no playback.
+- A load is shown only when the method supports it. Behind the Kutta limit there is no field and no load. With a suction peak beyond Cp −7 the field is shown and the load is withheld.
+
+### Colour scale
+
+- Default 0 to 100 m/s, which is 0 to 2 times the free stream at 180 km/h. The limits change only by typing them, by switching the unit, or with Reset. A scale in m/s keeps its limits when the air speed changes.
+- "Wind tunnel" runs blue, cyan, green, yellow, red, with green fixed to the free stream. Its stops are joined by a smooth curve in OKLab, because straight segments leave kinks that read as contour lines. "Uniform steps" is viridis, for equal visual steps and for most colour vision deficiencies.
+- Speeds above the scale are white and below it black, in the field and at the ends of the legend. The peak beside the legend is the fastest sample on the plane. The surface can be a little faster.
+
+### Time history
+
+- The shipped run solves the incompressible Navier–Stokes equations for the exact RW-01 cut in Corner at Y 0, without a turbulence model, with OpenFOAM icoFoam. Mesh, settings and commands are in `cfd/`.
+- **Dimensionless.** Lengths are divided by the 451 mm reference chord, speeds by the inlet speed. Time t* counts chord lengths of inlet flow. No seconds and no road speed are given, because the Reynolds number is 20,000 and not that of the wing.
+- **Why 20,000.** The same section was tried at 1,000, 2,500 and 5,000, where the flow became steady, and at 10,000, where the wake oscillation died out. At 20,000 it sheds and keeps shedding. 30,000 sheds as well and needs a finer grid. Nothing is forced: no disturbance is added at the inlet or at the wing.
+- **Start-up.** The start and the growth of the shedding are computed but not stored as snapshots. The force and mass histories show them.
+- **How far to trust it.** `STATUS.md` has the runs with a finer grid, half the time step, a larger domain and another start. The mean downforce holds, the shedding frequency and strength do not, and the flow has two patterns that depend on the start.
+- **Packing.** Each solver cell is split into triangles from its centre to its edges. Corner values are distance-weighted from the cells around them and zero on a wall. The result is read on three nested grids of 6, 3 and 1.5 mm, with solids left empty, and stored in steps of 0.002 of the inlet speed. The packer compares the stored grid with every raw cell in the window for five snapshots and writes the differences into the manifest.
+- **Playback.** Only stored snapshots are shown, in order, at 10 a second at normal speed. Nothing is blended between them, and none is left out while playing. The end is followed by the first snapshot, which is a jump and not part of the solution.
+- **Geometry.** The manifest holds the frozen design and a hash of the solved cut. The viewer rebuilds the cut, checks the hash and the position of the solids, and draws the field on that design only. If the working design differs, the panel says so. There is no way to move the plane or change the position, because no other slice exists.
+- **Checks before use.** Schema, station, grid, times, file name, solver, boundaries and diagnostics must all be present. The file must have the stated length and, where the browser allows it, the stated SHA-256.
 
 ## Checks against exact solutions
 
@@ -124,6 +157,7 @@ Envelope and slot limits are the figures transcribed in the brief and the seed (
 ## Extension points for later stages
 
 - `src/parts/registry.ts`: a part supplies `tessellate`, `cut`, `patch`, `signature`, group and span. A new fixed part registers without edits to the wing editor, renderer or solver (covered by a test).
+- `src/field/manifest.ts`: the record a stored field needs before it is drawn. A 3D result needs its own scope and slices, and the Tunnel plane, scale and probe stay as they are.
 - `src/solver/protocol.ts` separates requests, results and transport. A run manifest records scope (`section-2d`), solver version, hashes, pose, station and reference length, so a later full-car result cannot be mistaken for a section.
 - `designToSI` is the single exit for CFD geometry.
 

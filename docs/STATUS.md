@@ -1,8 +1,112 @@
 # Status
 
-**Stage 02 revision (02A, 02B, 02C): built and waiting for owner review.** Stage 03 has not been started. Its work order is stored in `ROADMAP.md`.
+**Stage 03A, velocity cut plane: built and waiting for owner review.** It is a first part of Stage 03. The rest of Stage 03 is open, and no 3D case has been meshed or run. `ROADMAP.md` lists what remains.
 
 Last full check: 23 December 2026, Linux container, 4 cores, no GPU. Every rendering figure below is **software rasterisation (SwiftShader)**.
+
+# Stage 03A
+
+## What the Tunnel view shows
+
+| | Steady section | Time history |
+|---|---|---|
+| Source | The coupled section solver, on this computer | One stored OpenFOAM run |
+| Flow | Steady, inviscid, 2D | Unsteady, viscous, laminar, 2D |
+| Conditions | The set air speed, 180 km/h by default | Reynolds number 20,000, speeds relative to the inlet |
+| Geometry | The working design, either position, any clean station | Frozen RW-01, Corner, Y 0 |
+| Wake | None, and none is drawn | Solved |
+| Load | Section downforce in N/m, where the method supports it | Coefficients only |
+| Playback | Not offered | Stored snapshots, never blended |
+
+## Gates
+
+| Gate | Outcome | Evidence |
+|---|---|---|
+| Tunnel opens on the working wing with one opaque plane, at Y 0 or the nearest clean station with a notice | Passed | `e2e/tunnel.spec.ts`, `20` |
+| Solver samples, plane, clipped mesh and probe agree at known points | Passed. Mesh and solver outline differ by less than 0.001 mm at three points | `tests/tunnel.test.ts`, `e2e/tunnel.spec.ts` |
+| Both baseline clearances | Passed. 10.00 / 10.00 mm and 34.15 / 10.00 mm | same |
+| Slots masked, no colour across a thin trailing edge | Passed, in the data and in drawn pixels | same |
+| Sampled speed against the solver | Passed. Mean difference 0.00001 of the free stream near the wing, largest 0.004 | `tests/tunnel.test.ts` |
+| Position changes, cancelled and stale requests | Passed | both |
+| Unsupported position: no field, no load | Passed | `e2e/tunnel.spec.ts` |
+| Scale fixed for positions, stations and snapshots | Passed | both, `20` to `23` |
+| Probe reads what is drawn | Passed | `e2e/tunnel.spec.ts`, `24` |
+| Compare modes with one scale, camera and condition | Passed | `e2e/modes.spec.ts`, `25` |
+| Stage 01 and Stage 02 designs open unchanged | Passed | `tests/projects.test.ts`, `e2e/build.spec.ts` |
+| Stored run tied to its geometry, refused when incomplete, altered or misplaced | Passed | `tests/run.test.ts`, `tests/tunnel.test.ts` |
+| Snapshots against raw solver cells, in the data and on screen | Passed for five and three snapshots | `tests/run.test.ts`, `e2e/tunnel.spec.ts` |
+| Play, pause, scrub, step, speed | Passed | `e2e/tunnel.spec.ts`, `tunnel-history.mp4` |
+| Run stays on its frozen design after an edit | Passed | `e2e/tunnel.spec.ts` |
+| Sensitivity to grid, time step and boundaries | Inspected. Mean downforce holds for grid and time step. The shedding does not, and the flow has two patterns that depend on the start. The effect of the boundaries could not be separated | below |
+
+## The stored run
+
+RW-01 in Corner at Y 0, Reynolds number 20,000, OpenFOAM icoFoam v2412, laminar. 101 snapshots from t* 16 to 18, every 0.02, 6.7 MB. Everything before t* 16 is computed, shown in the force and mass histories, and not offered for playback. The shedding settled at about t* 12.
+
+| Setting | Value |
+|---|---|
+| Cells, one layer | 54,553, about 7 across each slot by the mesh size setting |
+| Cell size at the wall, in the near wake | 1.35 mm, 5.4 mm |
+| Time step, largest Courant number | 0.001, 0.78 |
+| Boundaries | 8 chords ahead, 14 behind, 8 to each side |
+| Mass balance | Net flow through the boundary zero to the eight digits the solver writes, local error below 4 × 10⁻¹³ |
+| Stored grid against raw cells, 5 snapshots | Mean difference 0.0034 of the inlet speed, 99 % below 0.057, largest 0.50, half a millimetre from the mainplane nose |
+
+### Sensitivity
+
+| Run | Averaged over t* | Downforce coefficient | Varies ± (rms) | Drag coefficient |
+|---|---|---|---|---|
+| Used here, 54,553 cells | 12 to 28 | 0.926 | 0.023 | 0.0577 |
+| Finer grid, 108,689 cells, all cells 0.71 times as large | 3 to 6 | 0.931 | 0.008 | 0.0545 |
+| Half time step, 0.0005 | 3 to 8 | 0.932 | 0.016 | 0.0569 |
+| Larger domain, boundaries 1.6 times as far away | 3 to 12 | 0.974 | 0.041 | 0.0552 |
+| Original domain, started from the larger domain | 3 to 8 | 0.995 | 0.079 | 0.0563 |
+
+Coefficients use the 451 mm reference chord. The other runs count t* from their own start. The first three started from the main run at 18, the last from the larger domain at 12.
+
+- **Grid and time step.** The mean downforce changes by 0.6 % at most, the drag by 5.4 %. The shedding itself is not converged: on the finer grid it is weaker and faster, with a tone near 10 instead of 8 per time unit.
+- **Two patterns.** The larger domain gave 5 % more downforce and a slower tone near 3. To see whether the boundaries caused it, its state was put back on the original domain. The higher downforce and the slower tone stayed there for all 8 time units computed. So the starting state alone can produce the difference. How much the boundary position adds could not be separated.
+- **What to take from it.** The run is a numerical solution of the stated equations on the stated grid, and shows how such a wake moves. Its forces and frequencies are not reference values.
+
+## Checks and results
+
+| Suite | Command | Result |
+|---|---|---|
+| Unit | `npm test` | 144 of 144 passed, 17 s in two parallel halves |
+| Browser | `npx playwright test --trace off` | 66 of 66 passed, 3.8 min with three workers |
+| Types and build | `npm run build` | no errors |
+
+Older tests are unchanged except for one wait in `e2e/section.spec.ts`. It read a result during the short time a new solve has none, which failed on a busy machine.
+
+Timings on software rendering, from `npm run bench`:
+
+| | Median | Slowest of 5 |
+|---|---|---|
+| Edit to the first plane | 1.08 s | 1.16 s |
+| Edit to the finished plane | 2.18 s | 2.31 s |
+
+Playback reaches 5.9 of the 10 snapshots a second asked for, with none left out and none undrawn. It is slower than asked because there is no GPU here.
+
+The rest of the interface shows no slowdown. Medians of the same run on a 2.30 GHz Xeon: orbiting 117 ms a frame, handle drag 267 ms, coupled solve 129 ms, edit to complete flow picture in Section 1.52 s, and no frames drawn when idle. The machine of the Stage 02 report was slower, so the two sets do not compare directly.
+
+Found and fixed while testing this part:
+
+- Changing to Time history while the steady plane was still being computed left the view waiting for a plane it no longer needed, so the image never settled.
+- With another design open, only the inspector said that a stored run belongs to a frozen wing. The stage says it now.
+- The viewer accepted a manifest without solver settings, boundaries or diagnostics. It refuses one now.
+- The colour bar changed its width with the length of the note beside it.
+- A run started from another state carried over the previous step of a different time step. `cfd/run.sh` drops it.
+
+## Limits of this part
+
+- Both sources are 2D cuts. Nothing here is a wing load, a drag of the wing, a tip vortex or an installed car.
+- The time history is a teaching case. The real wing at 180 km/h has a Reynolds number near 1.5 million, and its wake is turbulent and three-dimensional. Do not read the shedding frequency or the forces as those of the wing.
+- One run ships: Corner, Y 0. There is no Straight run, so the time history has no Corner and Straight pair.
+- Speed magnitude shows where a wake rolls, not which way it turns. Signed vorticity is not shown.
+- The steady field near a sharp corner is the panel method's own. Within about half a panel of the surface it is less accurate than elsewhere.
+- Frame rate on a real GPU is still not measured.
+
+# Stage 02 revision
 
 ## What was wrong with the two positions
 
@@ -121,7 +225,7 @@ The 59 Stage 01 unit tests are unchanged and pass. The 26 Stage 01 browser tests
 
 ## Measurements
 
-`npm run bench`, 1440×900 at 1×, Intel Xeon 2.10 GHz, SwiftShader. Raw data: `docs/evidence/bench.json`. The Stage 01 build was measured again straight afterwards on the same machine, because the machine was slower than on the day of the first report. Sample counts are small, so read the differences as noise unless they are large.
+`npm run bench`, 1440×900 at 1×, Intel Xeon 2.10 GHz, SwiftShader. These are the figures of the Stage 02 report. Their raw data is `docs/evidence/bench.json` in commit `4a4cc2d`. The Stage 01 build was measured again straight afterwards on the same machine, because the machine was slower than on the day of the first report. Sample counts are small, so read the differences as noise unless they are large.
 
 | | Median now | p95 now | Stage 01 median, same day | Samples |
 |---|---|---|---|---|
@@ -150,8 +254,8 @@ These frame rates are low because there is no GPU here. They say nothing about o
 - At most eight elements. Guide accepts three.
 - Designs live in one browser at one address. Clearing site data deletes them, so export a copy of anything that matters.
 - Tested in Chromium only, with a mouse and keyboard. Touch has not been tested.
-- No car, 3D wind tunnel, wake or driving mode. Their controls are not shown.
+- No car, 3D flow or driving mode. Their controls are not shown.
 
 ## Next task
 
-Owner review of this revision. After that, the Stage 03 work order in `ROADMAP.md`.
+Owner review of Stage 03A. After that, the finite-wing 3D solve in `ROADMAP.md`.

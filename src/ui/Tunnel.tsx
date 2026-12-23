@@ -333,8 +333,8 @@ function RunPanel({ m }: { m: RunManifest }) {
       <section className="group">
         <h3>Sensitivity</h3>
         <table className="compare-table">
-          <thead><tr><th>Run</th><th>Downforce</th><th>Drag</th><th>f L/U</th></tr></thead>
-          <tbody>{d.sensitivity.map((q) => <tr key={q.name} title={`${q.change}. Downforce varies by ±${fmt(q.swing, 3)} (rms). ${q.cells.toLocaleString('en')} cells, step ${q.timeStep}, domain ${q.domain}`}><th>{q.name}</th><td>{fmt(q.downforce, 3)}</td><td>{fmt(q.drag, 3)}</td><td>{q.frequency === null ? 'none' : fmt(q.frequency, 3)}</td></tr>)}</tbody>
+          <thead><tr><th>Run</th><th>Downforce</th><th>Drag</th><th title="Root mean square variation of the downforce coefficient">Varies ±</th></tr></thead>
+          <tbody>{d.sensitivity.map((q) => <tr key={q.name} title={`${q.change}. ${q.cells.toLocaleString('en')} cells, step ${q.timeStep}, domain ${q.domain}`}><th>{q.name}</th><td>{fmt(q.downforce, 3)}</td><td>{fmt(q.drag, 3)}</td><td>{fmt(q.swing, 3)}</td></tr>)}</tbody>
         </table>
         {spread > 0 && <p className="note" data-testid="run-spread">The mean downforce of these runs differs by up to {fmt(spread, 1)} %. Read the forces as indications only.</p>}
       </section>

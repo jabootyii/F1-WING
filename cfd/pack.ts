@@ -1,5 +1,5 @@
 // Turns finished OpenFOAM cases into the small time history the Tunnel view plays.
-//   npx vite-node cfd/pack.ts -- --case <dir> --id <name> [--from 8] [--average-from 8] [--fine <dir>] [--step <dir>] [--domain <dir>] [--others-from 4]
+//   npx vite-node cfd/pack.ts -- --case <dir> --id <name> [--from 8] [--average-from 8] [--fine <dir>] [--step <dir>] [--domain <dir>] [--start <dir>] [--others-from 4]
 // Writes public/fields/<name>, and a fixture with raw cell values for the tests.
 // The stored grid is interpolated inside each solver cell, with the wall value on the wall. Nothing is
 // smoothed, and nothing is interpolated in time.
@@ -218,7 +218,7 @@ const flux = thin(fin.map((r, i) => [r[0], (r[1] + fout[i][1]) / Math.abs(r[1])]
 const cont = new Map(continuity.map(([t, v]) => [t.toFixed(6), v]));
 const check = readFileSync(join(root, 'log.checkMesh'), 'utf8');
 const base = summary(root, 'Used here', 'Reference', Number(text('average-from', String(from))));
-const others = ([['fine', 'Finer grid', 'All cells 0.71 times as large, time step 0.7 times'], ['step', 'Half time step', 'Same grid'], ['domain', 'Larger domain', 'Boundaries 1.6 times as far away']] as const)
+const others = ([['fine', 'Finer grid', 'All cells 0.71 times as large, time step 0.7 times'], ['step', 'Half time step', 'Same grid'], ['domain', 'Larger domain', 'Boundaries 1.6 times as far away'], ['start', 'Other start', 'Same grid, step and boundaries, started from the state of the larger domain']] as const)
   .flatMap(([k, n, w]) => (text(k) ? [summary(text(k), n, w, Number(text('others-from', '4')))] : []));
 const bare = ({ share: _, ...s }: RunSensitivity & { share: number }): RunSensitivity => ({ ...s, downforce: round(s.downforce), drag: round(s.drag), swing: round(s.swing, 3), frequency: s.frequency === null ? null : round(s.frequency, 3) });
 const shown = forces.filter((r) => r[0] >= 0.2);
@@ -247,6 +247,7 @@ const manifest: RunManifest = {
     'Two-dimensional and laminar. Real wakes at this Reynolds number break up along the span, so the vortices here are too regular and too strong.',
     'One fixed position. The flaps do not move during the run.',
     'Time is counted in chord lengths of inlet flow. There are no seconds and no road speed.',
+    ...(text('start') ? ['This flow has two patterns. From another start, the same case shed more slowly and gave more downforce for as long as it was computed. The run shows one of the two.'] : []),
   ],
   files: { frames: 'frames.bin', bytes: data.length, chunks, sha256: createHash('sha256').update(data).digest('hex') },
 };
@@ -257,6 +258,7 @@ const field = runField(run);
 const window = { x0: levels[0].x0, x1: levels[0].x0 + (levels[0].nx - 1) * 6, z0: levels[0].z0, z1: levels[0].z0 + (levels[0].nz - 1) * 6 };
 const usable: number[] = [];
 for (let i = 0; i < mesh.cx.length; i++) { const [x, z] = [mesh.cx[i] * L, mesh.cz[i] * L]; if (x > window.x0 && x < window.x1 && z > window.z0 && z < window.z1) usable.push(i); }
+let worst = { e: 0, x: 0, z: 0 };
 const picked = [0, 0.27, 0.51, 0.76, 1].map((s) => Math.round(s * (times.length - 1)));
 const fixture: { frame: number; step: number; time: number; cells: number[][] }[] = [];
 let seed = 12345;
@@ -272,10 +274,12 @@ for (const k of picked) {
     if (!v) continue;
     const e = Math.hypot(v[0] - raw[3 * i], v[1] - raw[3 * i + 1]);
     errors.push(e);
+    if (e > worst.e) worst = { e, x, z };
   }
   while (sample.length < 120) { const i = usable[Math.floor(random() * usable.length)]; sample.push([mesh.cx[i] * L, mesh.cz[i] * L, raw[3 * i], raw[3 * i + 1]].map((v) => Number(v.toFixed(5)))); }
   fixture.push({ frame: k, step: manifest.time.steps[k], time: manifest.time.values[k], cells: sample });
 }
+const toWall = (x: number, z: number): number => Math.min(...contours.flatMap((c) => { const d: number[] = []; for (let i = 0; i + 3 < c.length; i += 2) { const [ax, az, bx, bz] = [c[i], c[i + 1], c[i + 2], c[i + 3]]; const s = Math.min(1, Math.max(0, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2 || 1))); d.push(Math.hypot(ax + s * (bx - ax) - x, az + s * (bz - az) - z)); } return d; }));
 const sorted = Float64Array.from(errors).sort();
 const mean = errors.reduce((a, v) => a + v, 0) / errors.length;
 manifest.diagnostics.rawCheck = { frames: picked.length, points: errors.length, maxError: round(sorted[sorted.length - 1], 3), meanError: round(mean, 3) };
@@ -287,6 +291,6 @@ writeFileSync('public/fields/index.json', JSON.stringify({ runs: [id] }) + '\n')
 mkdirSync('tests/fixtures', { recursive: true });
 writeFileSync(`tests/fixtures/${id}-raw.json`, JSON.stringify({ source: 'Cell-centre velocities copied from the OpenFOAM time directories', frames: fixture }));
 console.log(`${times.length} snapshots, t* ${times[0]} to ${times[times.length - 1]}, ${(data.length / 1e6).toFixed(2)} MB. ${missing} open grid points were in no cell.`);
-console.log(`Stored grid against ${errors.length} raw cell values in ${picked.length} snapshots: mean ${mean.toFixed(4)}, 99% below ${sorted[Math.floor(sorted.length * 0.99)].toFixed(3)}, max ${sorted[sorted.length - 1].toFixed(3)} of the inlet speed`);
+console.log(`Stored grid against ${errors.length} raw cell values in ${picked.length} snapshots: mean ${mean.toFixed(4)}, 99% below ${sorted[Math.floor(sorted.length * 0.99)].toFixed(3)}, max ${sorted[sorted.length - 1].toFixed(3)} of the inlet speed, at XR ${worst.x.toFixed(1)}, Z ${worst.z.toFixed(1)}, ${toWall(worst.x, worst.z).toFixed(2)} mm from the wing`);
 for (const s of [base, ...others]) console.log(`${s.name.padEnd(16)} ${String(s.cells).padStart(7)} cells  dt ${s.timeStep}  downforce ${s.downforce.toFixed(4)}  drag ${s.drag.toFixed(4)}  rms ${s.swing.toFixed(4)}  f ${s.frequency?.toFixed(3) ?? 'none'} (${(s.share * 100).toFixed(0)}% of the fluctuation)`);
 if (!existsSync(join(out, 'manifest.json'))) throw new Error('Nothing was written.');
